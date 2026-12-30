@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wttr</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><span class="brand">wttr</span> <span id="status" class="dim"></span>
+  <button id="forget" hidden>forget token</button></header>
+<main>
+  <form id="login" hidden>
+    <section class="box"><h2>Connect</h2>
+      <p class="dim">Paste an app token from <code>wttr hub app add &lt;name&gt;</code>. It stays in this browser.</p>
+      <input id="token" type="password" autocomplete="off" placeholder="wttr_a_…">
+      <button type="submit">Open the board</button>
+    </section>
+  </form>
+  <div id="board" hidden>
+    <div class="columns" id="columns"></div>
+    <section class="box"><h2>Schedules</h2><div id="schedules"></div></section>
+  </div>
+  <section class="box" id="detail" hidden></section>
+</main>
+</body>
+</html>
