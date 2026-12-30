@@ -38,7 +38,7 @@ Python 3.9+, standard library only. macOS and Linux.
 ## Install
 
 ```sh
-brew install wesselhuising/tap/wttr        # installs agentcron too
+brew install contractorkeith/tap/agentcron wesselhuising/tap/wttr
 agentcron service install                  # after wttr: the service saves your PATH
 ```
 
