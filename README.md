@@ -173,7 +173,8 @@ only you can read and passes it to the runs.
 | `c` | comment on the ticket |
 | `S` | start an agent on the ticket |
 | `n`, `x`, `u`, `/` | new ticket, delete, undo the delete, filter |
-| `tab` | the schedules: `enter` details, `R` run now, `p` pause, `c` cancel a run, `o` last log |
+| `tab` | the **Up next** box: the few schedules that run soonest (a failed one first, it needs you): `enter` details, `R` run now, `p` pause, `c` cancel a run, `o` last log |
+| `s` | **all schedules**, grouped by project, soonest first: `h`/`l` fold a project, `zM`/`zR` fold all or none, `/` filter, and the same keys on the chosen one. The board stays the same size however many schedules you add |
 | `e` | on a schedule: say what to change; an agent edits copies of the job and its skill, you see the diff, `y` applies |
 | `v` | **all runs**, newest first: schedules, ticket runners and ask wttr together (on a schedule: only its runs); `enter` opens a run's log, live while it runs |
 | `w` | **watch what is running now**: the agent's chat as it happens (with several runs going, pick one) |

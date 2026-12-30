@@ -317,7 +317,7 @@ def sboard(board: Board) -> Board:
     return board
 
 
-@pytest.mark.parametrize("key", ["tab", "s"])
+@pytest.mark.parametrize("key", ["tab"])
 def test_tab_switches_to_schedules_and_back(sboard: Board, key: str) -> None:
     press(sboard, key)
     assert sboard.focus == "schedules" and sboard.selected_job == JOBS.jobs[0]
@@ -630,3 +630,62 @@ def test_wttr_ask_is_not_a_schedule() -> None:
     assert job_label("wttr-ask", "x") == "ask wttr" and job_label("shop-tickets", "x") == (
         "ticket runner"
     )
+
+
+PROJECT_JOBS = JobsResult(
+    (
+        Job("shop-ci", repo="/x/shop", next_fire="2026-12-28T14:30:00Z", last_run_id="r1"),
+        Job("blog-seo", repo="/y/blog", next_fire="2026-12-28T11:00:00Z"),
+        Job("shop-deploy", repo="/x/shop", paused=True),
+        Job("shop-tickets", repo="/x/shop"),  # a ticket runner: not a schedule
+    )
+)
+
+
+def listed(board: Board) -> list[str]:
+    return [r.job.name if r.job else f"[{r.project}]" for r in board.list_rows()]
+
+
+def test_s_lists_every_schedule_by_project_and_acts_on_one(board: Board) -> None:
+    board.set_jobs(PROJECT_JOBS)
+    press(board, "s")
+    assert board.mode is Mode.SCHEDULES
+    assert listed(board) == ["[blog]", "blog-seo", "[shop]", "shop-ci", "shop-deploy"]
+    press(board, "j", "j", "j")
+    assert board.handle_key("enter") == OpenSchedule("shop-ci")
+    assert board.handle_key("o") == OpenLog("r1")
+    assert board.handle_key("v") == OpenRuns("shop-ci")
+    board.show_history("shop-ci")  # as the Controller does
+    press(board, "q")  # out of the runs: back on this screen
+    assert board.mode is Mode.SCHEDULES
+    press(board, "q")
+    assert board.mode is Mode.NORMAL and board.listing is None
+
+
+def test_schedules_screen_folds_and_filters(board: Board) -> None:
+    board.set_jobs(PROJECT_JOBS)
+    press(board, "s", "j", "h")  # on blog-seo: fold blog, the cursor goes to its header
+    assert listed(board) == ["[blog]", "[shop]", "shop-ci", "shop-deploy"]
+    assert board.listing is not None and board.listing.row == 0
+    press(board, "l")
+    assert "blog-seo" in listed(board)
+    press(board, "z", "M")
+    assert listed(board) == ["[blog]", "[shop]"]
+    press(board, "z", "R", "G", "z", "a")
+    assert listed(board) == ["[blog]", "blog-seo", "[shop]"]
+    press(board, "/", *"dep", "enter")
+    assert listed(board) == ["[shop]", "shop-deploy"]  # a filter shows folded ones too
+    press(board, "esc")
+    assert board.listing is not None and board.listing.filter == ""
+    assert board.mode is Mode.SCHEDULES
+    press(board, "esc")
+    assert board.mode is Mode.NORMAL
+
+
+def test_s_starts_on_the_schedule_chosen_in_up_next(board: Board) -> None:
+    board.set_jobs(PROJECT_JOBS)
+    press(board, "tab", "j")  # Up next: blog-seo, shop-ci, shop-deploy
+    assert board.selected_job is not None and board.selected_job.name == "shop-ci"
+    press(board, "s")
+    rows = board.list_rows()
+    assert board.listing is not None and rows[board.listing.row].job == board.selected_job

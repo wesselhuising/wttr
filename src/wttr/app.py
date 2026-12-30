@@ -27,6 +27,7 @@ from .agentcron import (
     LogResult,
     Run,
     RunsResult,
+    parse_time,
     project_of,
 )
 from .ask import JOB as ASK_JOB
@@ -71,7 +72,7 @@ from .manifest import PLACEHOLDER
 from .page import Line, Section, kv, markdown_lines, text_lines
 from .paths import config_dir as wttr_config_dir
 from .paths import confirming, oldest_first
-from .render import parse_time, relative, run_style, short_time, span, took
+from .render import relative, run_style, short_time, span, took
 from .serve import service_alive
 from .setup import installed_mcp, run_import, write_private
 from .storage import (
