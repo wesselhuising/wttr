@@ -6,21 +6,25 @@ and keeps answers, so a remote board never does that itself.
 
 The target is a URL (with WTTR_TOKEN set), or an SSH host: then wttr opens a tunnel
 (ssh -L) to the host's API and reads the token over SSH, so it never crosses the network
-in the clear and never appears in a process list.
+in the clear and never appears in a process list. This end of the tunnel is a unix socket in
+a private folder, not a port: another user here could take a port before ssh binds it.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import http.client
 import json
 import os
+import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Callable, TypeVar
 from urllib.parse import quote, urlencode
 
 from .agentcron import (
@@ -59,9 +63,33 @@ def _make(cls: type[T], data: Mapping[str, Any]) -> T:
     return cls(**kept)
 
 
+class _UnixHandler(urllib.request.HTTPHandler):
+    """Every http request goes to one unix socket, whatever host the URL names."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__()
+        self._path = path
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        path = self._path
+
+        class UnixConnection(http.client.HTTPConnection):
+            def connect(self) -> None:
+                self.sock = socket.socket(socket.AF_UNIX)
+                self.sock.settimeout(self.timeout)
+                self.sock.connect(path)
+
+        return self.do_open(UnixConnection, req)
+
+
 class Http:
-    def __init__(self, base: str, token: str) -> None:
+    def __init__(self, base: str, token: str, unix: str = "") -> None:
         self.base, self._token = base.rstrip("/"), token
+        self._open: Callable[..., Any] = urllib.request.urlopen
+        if unix:  # no proxy: it would get the token instead of the socket
+            self._open = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), _UnixHandler(unix)
+            ).open
 
     def call(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any:
         data = json.dumps(body).encode() if body is not None else None
@@ -70,7 +98,7 @@ class Http:
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 - http(s) only
+            with self._open(req, timeout=TIMEOUT) as resp:
                 return json.loads(resp.read() or b"null")
         except urllib.error.HTTPError as err:
             try:
@@ -268,20 +296,26 @@ def local_only(*_: Any, **__: Any) -> Proposal:
 # -- connecting -----------------------------------------------------------------------------
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+MAX_SOCKET = 90  # macOS allows 104 bytes for a socket's path; stay well under it
 
 
-def _wait_for(port: int, proc: subprocess.Popen[bytes], seconds: float = 15) -> bool:
+def _private_dir() -> str:
+    """A new folder only this user can enter (mkdtemp makes it 0700), with a short path."""
+    folder = tempfile.mkdtemp(prefix="wttr-")
+    if len(os.fsencode(f"{folder}/api")) <= MAX_SOCKET:
+        return folder
+    os.rmdir(folder)
+    return tempfile.mkdtemp(prefix="wttr-", dir="/tmp")
+
+
+def _wait_for(path: str, proc: subprocess.Popen[bytes], seconds: float = 15) -> bool:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if proc.poll() is not None:
             return False
-        with socket.socket() as s:
+        with socket.socket(socket.AF_UNIX) as s:
             s.settimeout(0.5)
-            if s.connect_ex(("127.0.0.1", port)) == 0:
+            if s.connect_ex(path) == 0:
                 return True
         time.sleep(0.2)
     return False
@@ -290,8 +324,14 @@ def _wait_for(port: int, proc: subprocess.Popen[bytes], seconds: float = 15) -> 
 class Connection:
     """An Http to the server, and the SSH tunnel behind it when there is one."""
 
-    def __init__(self, http: Http, label: str, tunnel: subprocess.Popen[bytes] | None = None):
-        self.http, self.label, self.tunnel = http, label, tunnel
+    def __init__(
+        self,
+        http: Http,
+        label: str,
+        tunnel: subprocess.Popen[bytes] | None = None,
+        folder: str = "",
+    ) -> None:
+        self.http, self.label, self.tunnel, self.folder = http, label, tunnel, folder
 
     def close(self) -> None:
         if self.tunnel is not None and self.tunnel.poll() is None:
@@ -300,6 +340,8 @@ class Connection:
                 self.tunnel.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.tunnel.kill()
+        if self.folder:
+            shutil.rmtree(self.folder, ignore_errors=True)
 
 
 def connect(target: str, env: Mapping[str, str] | None = None) -> Connection:
@@ -321,13 +363,16 @@ def connect(target: str, env: Mapping[str, str] | None = None) -> Connection:
     if read.returncode != 0 or not token:
         why = read.stderr.strip() or "no token; is wttr serve running there?"
         raise RemoteError(f"could not read the token on {target}: {why}")
-    port = _free_port()
+    folder = _private_dir()
+    path = f"{folder}/api"
     tunnel = subprocess.Popen(
         ["ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
-         "-L", f"{port}:127.0.0.1:{remote_port}", "--", target],
+         "-L", f"{path}:127.0.0.1:{remote_port}", "--", target],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )  # fmt: skip
-    if not _wait_for(port, tunnel):
-        Connection(Http("", ""), target, tunnel).close()
+    api = Http(f"http://127.0.0.1:{remote_port}", token, unix=path)
+    conn = Connection(api, target, tunnel, folder)
+    if not _wait_for(path, tunnel):
+        conn.close()
         raise RemoteError(f"could not open a tunnel to {target}:{remote_port}")
-    return Connection(Http(f"http://127.0.0.1:{port}", token), target, tunnel)
+    return conn
