@@ -1,6 +1,8 @@
 # Plan: a local API server for wttr
 
-Status: planned, not started (written 2026-12-29). Build after the TUI is complete.
+Status: first version built (2026-12-30): `src/wttr/api.py`, served by `wttr serve`; see the
+README's API section. Routes use `/tickets` (not `/tasks`). Next: `wttr --remote` (the TUI
+over the API), live log streaming, webhooks.
 
 ## Why
 
