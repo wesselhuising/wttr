@@ -33,6 +33,7 @@ All four checks must pass before a commit. Small commits; never push or add a re
 | `worker.py` | draft or repair a project's ticket runner from its jobs | no |
 | `transcript.py` | stream-json run logs → readable sections | no |
 | `render.py` | Board → rows of (text, style) segments | no |
+| `serve.py` | `wttr serve`: starts queued runners and wttr-ask without the board; `wttr service` | no |
 | `app.py` | Controller: applies Effects to store/agentcron, background calls | no |
 | `ui.py` | curses drawing and key translation only | yes |
 | `cli.py` | argparse commands; no arguments opens the board | no (lazy) |
@@ -52,4 +53,5 @@ All four checks must pass before a commit. Small commits; never push or add a re
 - Schema changes: append to `MIGRATIONS` in `storage.py`, never edit a released one; add a
   test that migrates an old database without losing tasks.
 - Writes go through `Store._tx()` (BEGIN IMMEDIATE); several runs may write at once.
-- Keep it small: no web UI, no plugins, no background agents.
+- Keep it small: no web UI, no plugins. The one background process is `wttr serve`; it
+  does only what an open board would do on its own.

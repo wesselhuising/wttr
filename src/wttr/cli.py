@@ -136,6 +136,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start.add_argument("id", type=int)
 
+    sub.add_parser(
+        "serve",
+        help="start ticket runners and answer questions without the board (always on)",
+        description="Every 30 seconds: start a project's ticket runner while it has tickets "
+        "in To do, start wttr-ask while questions wait, and keep their answers. Runs until "
+        "stopped; 'wttr service install' keeps it running in the background.",
+    )
+    service = sub.add_parser("service", help="keep wttr serve running in the background")
+    service.add_argument("action", choices=["install", "uninstall", "status"])
+
     nxt = sub.add_parser(
         "next",
         help="claim the oldest queued task (for worker jobs)",
@@ -375,7 +385,31 @@ def cmd_chat(args: argparse.Namespace, store: Store) -> int:
     return subprocess.run(chat.argv, cwd=chat.cwd, check=False).returncode
 
 
+def cmd_serve(args: argparse.Namespace, store: Store) -> int:
+    from .agentcron import Client
+    from .serve import Service, heartbeat_path
+
+    try:
+        Service(store, Client(), beat=heartbeat_path()).run()
+    except KeyboardInterrupt:
+        print("stopped")
+    return 0
+
+
+def cmd_service(args: argparse.Namespace) -> int:
+    from . import serve
+
+    if args.action == "install":
+        return serve.install()
+    if args.action == "uninstall":
+        return serve.uninstall()
+    alive = serve.service_alive()
+    print("wttr serve is running" if alive else "wttr serve is not running")
+    return 0 if alive else 1
+
+
 COMMANDS: dict[str, Callable[[argparse.Namespace, Store], int]] = {
+    "serve": cmd_serve,
     "ask": cmd_ask,
     "chat": cmd_chat,
     "add": cmd_add,
@@ -439,6 +473,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return open_board()
         if args.command in ("init", "import"):
             return cmd_setup(args)
+        if args.command == "service":
+            return cmd_service(args)
         with Store(db_path()) as store:
             if store.backup_path is not None:
                 print(

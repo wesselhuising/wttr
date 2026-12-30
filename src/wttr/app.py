@@ -71,6 +71,7 @@ from .page import Line, Section, kv, text_lines
 from .paths import config_dir as wttr_config_dir
 from .paths import confirming
 from .render import parse_time, relative, run_style, short_time, span, took
+from .serve import service_alive
 from .setup import installed_mcp, run_import, write_private
 from .storage import (
     AGENT_LABELS,
@@ -264,8 +265,11 @@ class Controller:
         editor: Callable[[str, str], Proposal] = propose,
         drafter: Callable[[str, list[str]], Proposal] = draft_worker,
         repairer: Callable[[str, bool], Proposal] = repair_runner,
+        service: Callable[[], bool] | None = None,
     ) -> None:
         self.store = store
+        # True while wttr serve runs: it starts queued runners and wttr-ask, not the board.
+        self._service = service or service_alive
         self.client = client
         self.board = Board()
         self.board.confirm_actions = confirming()
@@ -385,7 +389,7 @@ class Controller:
 
     def _continue_questions(self, questions: list[Any]) -> None:
         """Start wttr-ask again while questions wait (asked while it was finishing)."""
-        if not any(q.state == "queued" for q in questions):
+        if not any(q.state == "queued" for q in questions) or self._service():
             return
         job = self.board.jobs.get(ASK_JOB) if self.board.jobs else None
         if not runner_ready(job) or job is None or job.last_state in ACTIVE_STATES:
@@ -500,7 +504,7 @@ class Controller:
         again); not within KICK_AGAIN of the last start (the service needs a moment).
         """
         jobs = self.board.jobs
-        if jobs is None or (jobs.error and not jobs.jobs) or jobs.running:
+        if jobs is None or (jobs.error and not jobs.jobs) or jobs.running or self._service():
             return
         now = self._clock()
         for project in sorted(self.store.queued_projects()):
