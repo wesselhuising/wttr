@@ -141,3 +141,29 @@ def test_connect_needs_a_token_for_urls() -> None:
     assert conn.http.base == "http://server:7341" and conn.tunnel is None
     with pytest.raises(RemoteError, match="not an SSH host"):
         connect("-oProxyCommand=evil", env={})
+
+
+def test_local_uses_this_machines_api_only_while_the_service_runs(tmp_path: Path) -> None:
+    from wttr.remote import local
+    from wttr.serve import heartbeat_path
+
+    env = {"XDG_DATA_HOME": str(tmp_path / "d"), "XDG_CONFIG_HOME": str(tmp_path / "c")}
+    assert local(env) is None
+    token = api.token(env)
+    assert local(env) is None  # a token, but no service
+    beat = heartbeat_path(env)
+    beat.parent.mkdir(parents=True)
+    beat.write_text(json.dumps({"pid": 1, "at": __import__("time").time()}))
+    http = local(env)
+    assert http is not None and http.base == "http://127.0.0.1:7341"
+    assert http._token == token
+
+
+def test_local_api_client_drafts_jobs_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+    from wttr.remote import LocalApiClient
+
+    monkeypatch.setattr(Client, "draft_job", lambda self, name, **kw: (f"drafted {name}", ""))
+    assert LocalApiClient(Http("http://127.0.0.1:9", "t")).draft_job("wttr-ask") == (
+        "drafted wttr-ask",
+        "",
+    )

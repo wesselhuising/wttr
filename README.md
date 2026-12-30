@@ -50,10 +50,11 @@ where they work: each keeps the PATH it was installed with, and runs must find `
 your agent.
 
 The two services are the always-on part: agentcron fires the schedules, `wttr serve`
-starts a project's ticket runner when tickets land in To do and answers questions to wttr,
-whether or not the board is open. The board is only for looking and deciding, on this
-machine or, with [`wttr --remote`](#the-board-of-another-machine-wttr---remote), from
-another one.
+starts a project's ticket runner when tickets land in To do, answers questions to wttr and
+serves [the API](#the-api). The board is a client of that API, like any other app: `wttr`
+talks to this machine's `wttr serve`, and
+[`wttr --remote`](#the-board-of-another-machine-wttr---remote) to another machine's. Until
+the service runs, `wttr` reads the database directly and says so.
 
 Update with `brew upgrade wttr`. Without Homebrew: `uv tool install
 git+https://github.com/wesselhuising/wttr` (or `pipx install …`), next to agentcron from
@@ -255,8 +256,8 @@ server's API, so nothing listens on the network and the token never crosses it i
 clear. The server needs SSH access (on macOS: System Settings → General → Sharing → Remote
 Login) and `wttr serve` running; `WTTR_REMOTE_PORT` if its API is not on 7341.
 
-The board works as usual: tickets, comments, starting tickets, schedules, runs and live
-logs, asking wttr. The server's `wttr serve` starts runners and keeps answers. Changing a
+It is the same board as on the server itself, which talks to its own API the same way:
+tickets, comments, starting tickets, schedules, runs and live logs, asking wttr. The server's `wttr serve` starts runners and keeps answers. Changing a
 schedule with `e` and setting up runners start an agent CLI, so they run on the server:
 over `--remote` the board says so.
 
