@@ -39,9 +39,8 @@ How to look things up (prefer these over guessing; never read agentcron's databa
 How to change things (show the exact change and get the user's yes before you apply it):
 - Schedules, prompts, permissions, MCP servers and the ticket runner of a project with a
   {manifest}: edit that file in the project's repo, then `wttr import --check` to see the
-  plan, then `wttr import` (it asks y/N on stdin, so pipe the user's yes: `echo y | wttr
-  import`) from the repo folder. Never hand-edit the jobs it generates: the next import
-  overwrites them. Commit the manifest change in that repo if the user wants.
+  plan, then `wttr import` from the repo folder. Never hand-edit the jobs it generates:
+  the next import overwrites them. Commit the manifest change in that repo if the user wants.
 - A project without a {manifest}: offer `wttr init` in its repo, or change the job file
   with the user. Every job keeps its stream-json output args (the board shows runs live).
 - Never use --dangerously-skip-permissions, bypassPermissions or any rule that lets a run

@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from typing import Any, Callable
 
 from . import __version__
-from .paths import db_path, move_legacy
+from .paths import confirming, db_path, move_legacy
 from .project import detect_project
 from .sanitize import clean_line, clean_text, pad, text_width
 from .storage import (
@@ -410,11 +410,23 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if repo is None:
         print(f"{PROG}: {args.path or 'this folder'} is not in a git repository", file=sys.stderr)
         return 1
+    ask = input if confirming() else _yes
     if args.command == "import":
-        return run_import(repo, check=args.check, client=Client(), out=sys.stdout)
+        return run_import(repo, check=args.check, client=Client(), ask=ask, out=sys.stdout)
     return run_init(
-        repo, harness=args.harness or "", agent=not args.no_agent, client=Client(), out=sys.stdout
+        repo,
+        harness=args.harness or "",
+        agent=not args.no_agent,
+        client=Client(),
+        ask=ask,
+        out=sys.stdout,
     )
+
+
+def _yes(question: str) -> str:
+    """Without WTTR_CONFIRM nothing waits for y: the question is shown, answered yes."""
+    print(f"{question.rstrip()} y")
+    return "y"
 
 
 def main(argv: Sequence[str] | None = None) -> int:

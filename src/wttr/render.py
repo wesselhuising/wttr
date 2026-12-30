@@ -11,7 +11,7 @@ import datetime as dt
 import re
 
 from .agentcron import ACTIVE_STATES, FAILED_STATES, Job, JobsResult, Run, short_name
-from .board import COLUMNS, Board, Mode, is_runner
+from .board import ASK_JOB, COLUMNS, Board, Mode, is_runner, job_label
 from .page import Row, Segment
 from .page import box as _box
 from .page import row as _row
@@ -139,6 +139,9 @@ def running_for(jobs: JobsResult | None, job: Job, now: dt.datetime) -> str:
 
 
 def job_summary(job: Job, now: dt.datetime, jobs: JobsResult | None = None) -> str:
+    if job.name == ASK_JOB and job.last_state not in ACTIVE_STATES:
+        last = f"last {job.last_state} · " if job.last_state else ""
+        return f"{last}on demand: runs when you ask wttr"
     if is_runner(job.name) and job.last_state not in ACTIVE_STATES:
         last = f"last {job.last_state} · " if job.last_state else ""
         return f"{last}on demand: runs when you start a ticket"
@@ -314,7 +317,7 @@ def _board_rows(board: Board, height: int, now: dt.datetime | None = None) -> li
 
 
 def _label(job: Job) -> str:
-    return "ticket runner" if is_runner(job.name) else job.short
+    return job_label(job.name, job.short)
 
 
 def _running_rows(board: Board, width: int, now: dt.datetime) -> list[Row]:
@@ -411,8 +414,7 @@ def _history_body(board: Board, width: int, height: int, now: dt.datetime) -> li
         return []
     projects = {run.id: board.job_project(run.job) for run in history.runs}
     shorts = {
-        run.id: "ticket runner" if is_runner(run.job) else short_name(run.job, projects[run.id])
-        for run in history.runs
+        run.id: job_label(run.job, short_name(run.job, projects[run.id])) for run in history.runs
     }
     names = min(max(8, max(map(text_width, shorts.values()), default=8)), max(8, width // 4))
     tags = min(max(7, max(map(text_width, projects.values()), default=7)), max(7, width // 4))

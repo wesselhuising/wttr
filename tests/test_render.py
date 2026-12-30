@@ -35,7 +35,7 @@ def text(rows: list[Row]) -> str:
 
 
 def make(width: int, height: int, mode: Mode = Mode.NORMAL) -> Board:
-    board = Board(width=width, height=height)
+    board = Board(width=width, height=height, confirm_actions=True)
     board.set_tasks(TASKS)
     board.jobs = JOBS
     if mode is Mode.RUNS:

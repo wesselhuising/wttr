@@ -40,7 +40,8 @@ from helpers import task
 
 @pytest.fixture
 def board() -> Board:
-    b = Board()
+    """A board that asks y/N first (WTTR_CONFIRM=1); bare() acts at once, the default."""
+    b = Board(confirm_actions=True)
     b.set_tasks(
         [
             task(1, "first inbox", run_id="r1", job="shop-ci"),
@@ -579,3 +580,32 @@ def test_a_runner_with_the_old_name_still_runs_tickets() -> None:
     both = JobsResult((Job("shop-cards"), Job("shop-tickets")))
     assert worker_job("shop", both) == "shop-tickets" == worker_job("shop")
     assert worker_job("") == ""
+
+
+def test_by_default_nothing_asks_first() -> None:
+    b = Board()
+    b.set_tasks([task(1, "a", project="shop")])
+    b.set_jobs(JobsResult((Job("shop-tickets", "0 0 31 2 *"),
+                           Job("alpha", last_state="running", last_run_id="r_a"))))  # fmt: skip
+    assert press(b, "x") == [Delete(1)] and b.mode is Mode.NORMAL
+    assert press(b, "S") == [StartTicket(1, "shop-tickets")]
+    b.focus = "schedules"
+    assert press(b, "R") == [RunJob("alpha")]
+    assert press(b, "c") == [CancelRun("r_a")]
+
+
+def test_u_undoes_a_delete(board: Board) -> None:
+    from wttr.board import Undo
+
+    assert press(board, "u") == [Undo()]
+
+
+def test_wttr_ask_is_not_a_schedule() -> None:
+    from wttr.board import job_label
+
+    b = Board()
+    b.set_jobs(JobsResult((Job("wttr-ask", "0 0 31 2 *"), Job("shop-tickets"), Job("shop-ci"))))
+    assert [j.name for j in b.schedules] == ["shop-ci"]
+    assert job_label("wttr-ask", "x") == "ask wttr" and job_label("shop-tickets", "x") == (
+        "ticket runner"
+    )

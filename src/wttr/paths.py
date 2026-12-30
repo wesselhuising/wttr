@@ -51,3 +51,9 @@ def move_legacy(env: Mapping[str, str] | None = None) -> list[str]:
                 continue
             moved.append(f"{old} -> {new}")
     return moved
+
+
+def confirming(env: Mapping[str, str] | None = None) -> bool:
+    """WTTR_CONFIRM=1: ask y/N before acting (delete, run, cancel, start, write jobs)."""
+    env = os.environ if env is None else env
+    return env.get("WTTR_CONFIRM", "").strip().lower() in ("1", "true", "yes", "on")

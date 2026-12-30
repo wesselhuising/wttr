@@ -15,7 +15,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .sanitize import clean_line, clean_text
 
@@ -130,6 +130,15 @@ class Sighting:
     job: str
     run_id: str
     seen_at: str
+
+
+@dataclass(frozen=True)
+class Deleted:
+    """A deleted ticket's rows, kept by the board so u can undo the delete."""
+
+    task: dict[str, Any]
+    sightings: list[dict[str, Any]]
+    comments: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -523,3 +532,35 @@ class Store:
         with self._tx():
             cursor = self._db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return cursor.rowcount > 0
+
+    def snapshot(self, task_id: int) -> Deleted | None:
+        """Everything about a ticket, so a delete can be undone."""
+        row = self._db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            return None
+        sightings = self._db.execute(
+            "SELECT task_id, job, run_id, seen_at FROM sightings WHERE task_id = ?", (task_id,)
+        ).fetchall()
+        comments = self._db.execute(
+            "SELECT task_id, author, body, run_id, created_at FROM comments WHERE task_id = ?",
+            (task_id,),
+        ).fetchall()
+        return Deleted(dict(row), [dict(r) for r in sightings], [dict(r) for r in comments])
+
+    def restore(self, deleted: Deleted) -> Task:
+        """Put a deleted ticket back, with its id, history and comments."""
+        with self._tx():
+            for table, rows in (
+                ("tasks", [deleted.task]),
+                ("sightings", deleted.sightings),
+                ("comments", deleted.comments),
+            ):
+                schema = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
+                for item in rows:
+                    names = [n for n in item if n in schema]  # only the table's own columns
+                    self._db.execute(
+                        f"INSERT INTO {table} ({', '.join(names)})"  # noqa: S608 - schema names
+                        f" VALUES ({', '.join('?' for _ in names)})",
+                        [item[n] for n in names],
+                    )
+            return self._require(int(deleted.task["id"]))
