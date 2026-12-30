@@ -1,0 +1,548 @@
+"""Every key, in every mode, without curses."""
+
+# A mode is asserted, a key pressed, another mode asserted: mypy narrowing cannot see that.
+# mypy: disable-error-code="comparison-overlap"
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from wttr.agentcron import Job, JobsResult, Run, RunsResult
+from wttr.board import (
+    AddComment,
+    ApplyChange,
+    Board,
+    CancelRun,
+    Create,
+    Delete,
+    DraftWorker,
+    Mode,
+    Move,
+    OpenChat,
+    OpenDetail,
+    OpenLog,
+    OpenRuns,
+    OpenSchedule,
+    ProposeChange,
+    Quit,
+    Refresh,
+    RunJob,
+    SetPaused,
+    StartCard,
+)
+
+from helpers import task
+
+
+@pytest.fixture
+def board() -> Board:
+    b = Board()
+    b.set_tasks(
+        [
+            task(1, "first inbox", run_id="r1", job="shop-ci"),
+            task(2, "second inbox"),
+            task(3, "third inbox", project="shop"),
+            task(4, "a todo", "todo"),
+            task(5, "doing it", "doing"),
+        ]
+    )
+    return b
+
+
+def press(board: Board, *keys: str) -> list[object]:
+    return [board.handle_key(k) for k in keys]
+
+
+def sel(board: Board) -> int | None:
+    return board.selected.id if board.selected else None
+
+
+@pytest.mark.parametrize(("right", "left"), [("l", "h"), ("right", "left")])
+def test_columns(board: Board, right: str, left: str) -> None:
+    assert board.col == 0
+    press(board, left)
+    assert board.col == 0
+    press(board, right)
+    assert (board.col, sel(board)) == (1, 4)
+    press(board, right, right, right)
+    assert (board.col, sel(board)) == (3, None)
+    press(board, left)
+    assert board.col == 2
+
+
+@pytest.mark.parametrize(("down", "up"), [("j", "k"), ("down", "up")])
+def test_rows(board: Board, down: str, up: str) -> None:
+    assert sel(board) == 1
+    press(board, up)
+    assert sel(board) == 1
+    press(board, down)
+    assert sel(board) == 2
+    press(board, down, down, down)
+    assert sel(board) == 3
+    press(board, up)
+    assert sel(board) == 2
+
+
+def test_rows_in_empty_column(board: Board) -> None:
+    board.col = 3
+    press(board, "j", "k", "g", "G")
+    assert board.rows[3] == 0 and board.selected is None
+
+
+def test_g_and_G(board: Board) -> None:
+    press(board, "G")
+    assert sel(board) == 3
+    press(board, "g")
+    assert sel(board) == 1
+
+
+def test_columns_remember_their_row(board: Board) -> None:
+    press(board, "G", "l", "h")
+    assert sel(board) == 3
+
+
+def test_H_and_L_return_moves(board: Board) -> None:
+    assert board.handle_key("L") == Move(1, "todo")
+    assert board.handle_key("H") is None
+    assert "Already in Inbox" in board.message
+    board.col = 2
+    assert board.handle_key("H") == Move(5, "todo")
+    assert board.handle_key("L") == Move(5, "done")
+    board.col = 3
+    assert board.handle_key("L") is None
+    assert board.message == "No card selected"
+
+
+def test_cursor_follows_moved_card(board: Board) -> None:
+    moved = [t if t.id != 1 else task(1, "first inbox", "todo") for t in board.tasks]
+    board.set_tasks(moved, select_id=1)
+    assert (board.col, sel(board)) == (1, 1)
+
+
+def test_set_tasks_keeps_selection_and_clamps(board: Board) -> None:
+    press(board, "j")
+    board.set_tasks([task(9, "new"), *board.tasks])
+    assert sel(board) == 2
+    board.set_tasks([task(1)])
+    assert sel(board) == 1
+    board.set_tasks([])
+    assert board.selected is None
+    assert board.rows == [0, 0, 0, 0]
+
+
+def test_enter_opens_detail(board: Board) -> None:
+    assert board.handle_key("enter") == OpenDetail(1)
+    board.col = 3
+    assert board.handle_key("enter") is None
+
+
+def test_o_opens_log_only_with_a_run(board: Board) -> None:
+    assert board.handle_key("o") == OpenLog("r1")
+    press(board, "j")
+    assert board.handle_key("o") is None
+    assert "not reported by an agentcron run" in board.message
+    board.col = 3
+    assert board.handle_key("o") is None
+
+
+def test_n_creates_a_card(board: Board) -> None:
+    press(board, "n")
+    assert board.mode is Mode.NEW
+    press(board, *"Fix q", "backspace", *"it")  # q and h etc. are text here, not commands
+    assert board.input == "Fix it"
+    assert board.handle_key("enter") == Create("Fix it")
+    assert board.mode is Mode.NORMAL
+
+
+def test_n_empty_and_cancel(board: Board) -> None:
+    press(board, "n", " ")
+    assert board.handle_key("enter") is None
+    assert "nothing added" in board.message
+    press(board, "n", "a", "esc")
+    assert board.mode is Mode.NORMAL and board.message == "Cancelled"
+
+
+def test_text_input_ignores_named_keys(board: Board) -> None:
+    press(board, "n", "left", "pagedown", "a")
+    assert board.input == "a"
+
+
+def test_x_asks_before_delete(board: Board) -> None:
+    press(board, "x")
+    assert board.mode is Mode.CONFIRM and board.confirm is not None
+    assert board.confirm.effect == Delete(1)
+    assert board.handle_key("y") == Delete(1)
+    assert board.mode is Mode.NORMAL
+    press(board, "x")
+    assert board.handle_key("Y") == Delete(1)
+
+
+@pytest.mark.parametrize("key", ["n", "N", "esc", "enter", "x", "q"])
+def test_anything_but_y_keeps_the_card(board: Board, key: str) -> None:
+    press(board, "x")
+    assert board.handle_key(key) is None
+    assert board.message == "Not deleted"
+    assert board.mode is Mode.NORMAL
+
+
+def test_x_without_card(board: Board) -> None:
+    board.col = 3
+    press(board, "x")
+    assert board.mode is Mode.NORMAL
+
+
+def test_filter_live_then_keep(board: Board) -> None:
+    press(board, "/", *"shop")
+    assert board.mode is Mode.FILTER
+    assert [t.id for t in board.column(0)] == [1, 3]  # job and project match too
+    press(board, "enter")
+    assert board.mode is Mode.NORMAL and board.filter == "shop"
+    press(board, "esc")
+    assert board.filter == "" and board.message == "Filter cleared"
+
+
+def test_filter_esc_clears_and_backspace(board: Board) -> None:
+    press(board, "/", "z", "z", "backspace")
+    assert board.filter == "z"
+    assert board.selected is None
+    press(board, "esc")
+    assert board.filter == "" and board.mode is Mode.NORMAL
+    assert sel(board) == 1
+
+
+def test_filter_by_id_and_case(board: Board) -> None:
+    press(board, "/", *"#5", "enter")
+    assert [t.id for t in board.tasks if board.matches(t)] == [5]
+    press(board, "/", "backspace", "backspace", *"THIRD", "enter")
+    assert sel(board) == 3
+
+
+def test_filter_keeps_selected_card(board: Board) -> None:
+    press(board, "G", "/", *"inbox")
+    assert sel(board) == 3
+
+
+def test_help(board: Board) -> None:
+    press(board, "?")
+    assert board.mode is Mode.PAGER and board.pager is not None
+    assert board.pager.title == "Keys"
+    assert [s.title for s in board.pager.sections[:2]] == ["Chat", "Cards"]
+    assert board.handle_key("q") is None  # q closes help, it does not quit
+    assert board.mode is Mode.NORMAL
+
+
+def test_q_r_and_unknown(board: Board) -> None:
+    assert board.handle_key("q") == Quit()
+    assert board.handle_key("r") == Refresh()
+    assert board.handle_key("z") is None
+    assert board.handle_key("resize") is None
+
+
+def test_message_clears_on_next_key(board: Board) -> None:
+    board.message = "hello"
+    press(board, "j")
+    assert board.message == ""
+
+
+def test_pager_keys() -> None:
+    board = Board(width=20, height=7)  # 5 body lines: a frame around 20 lines is 22 rows
+    board.open_pager("log", [f"line {i}" for i in range(20)], run_id="r1")
+    pager = board.pager
+    assert pager is not None and board.mode is Mode.PAGER
+    press(board, "j", "down", "enter")
+    assert pager.offset == 3
+    press(board, "k", "up")
+    assert pager.offset == 1
+    press(board, "G")
+    assert pager.offset == 17
+    press(board, "j")
+    assert pager.offset == 17
+    press(board, "g")
+    assert pager.offset == 0
+    press(board, " ")
+    assert pager.offset == 5
+    press(board, "f", "pagedown")
+    assert pager.offset == 15
+    press(board, "b", "pageup")
+    assert pager.offset == 5
+    press(board, "k", "k", "k", "k", "k", "k")
+    assert pager.offset == 0
+    assert board.handle_key("o") == OpenLog("r1")
+
+
+@pytest.mark.parametrize("key", ["q", "esc", "h", "left"])
+def test_pager_stack_closes(key: str) -> None:
+    board = Board()
+    board.open_pager("detail", ["a"], run_id="r1")
+    board.open_pager("log", ["b"])
+    assert board.handle_key("o") is None
+    assert board.message == "No run linked here"
+    press(board, key)
+    assert board.pager is not None and board.pager.title == "detail"
+    press(board, key)
+    assert board.mode is Mode.NORMAL and board.pager is None
+
+
+def test_pager_wraps_to_width_and_resizes() -> None:
+    board = Board(width=10, height=4)
+    board.open_pager("x", ["a" * 25])
+    rows = ["".join(t for t, _ in r) for r in board.pager_lines()]
+    assert rows[0].startswith("╭─") and rows[-1].startswith("╰")
+    assert [r.count("a") for r in rows[1:-1]] == [6, 6, 6, 6, 1]  # 10 wide, minus frame
+    assert all(len(r) == 10 for r in rows)
+    press(board, "G")
+    assert board.pager is not None and board.pager.offset == 5
+    board.set_size(80, 24)
+    assert board.pager.offset == 0
+
+
+JOBS = JobsResult(
+    (
+        Job("alpha", last_state="succeeded", last_run_id="r_a"),
+        Job("beta", last_state="running", last_run_id="r_b"),
+        Job("gamma", paused=True),
+        Job("delta", last_state="queued", last_run_id="r_d"),
+    )
+)
+
+
+@pytest.fixture
+def sboard(board: Board) -> Board:
+    board.set_jobs(JOBS)
+    return board
+
+
+@pytest.mark.parametrize("key", ["tab", "s"])
+def test_tab_switches_to_schedules_and_back(sboard: Board, key: str) -> None:
+    press(sboard, key)
+    assert sboard.focus == "schedules" and sboard.selected_job == JOBS.jobs[0]
+    press(sboard, "j", "j", "j", "j")
+    assert sboard.selected_job == JOBS.jobs[3]
+    press(sboard, "k", "g")
+    assert sboard.sched == 0
+    press(sboard, "G", key)
+    assert sboard.focus == "cards" and sboard.sched == 3
+    assert sel(sboard) == 1  # the card cursor did not move
+    press(sboard, key, "esc")
+    assert sboard.focus == "cards"
+
+
+def test_no_schedules_no_focus(board: Board) -> None:
+    press(board, "tab")
+    assert board.focus == "cards" and board.message == "No schedules to choose from"
+
+
+def test_schedule_actions(sboard: Board) -> None:
+    press(sboard, "tab")
+    assert sboard.handle_key("enter") == OpenSchedule("alpha")
+    assert sboard.handle_key("o") == OpenLog("r_a")
+    assert sboard.handle_key("p") == SetPaused("alpha", True)
+    assert sboard.handle_key("R") is None and sboard.mode is Mode.CONFIRM
+    assert sboard.confirm is not None and sboard.confirm.question == "Start a run of alpha now?"
+    assert sboard.handle_key("y") == RunJob("alpha")
+    assert sboard.mode is Mode.NORMAL and sboard.focus == "schedules"
+    press(sboard, "R", "n")
+    assert sboard.message == "Not started"
+    press(sboard, "c")
+    assert sboard.message == "alpha has no run going on"
+    press(sboard, "j", "c")
+    assert sboard.confirm is not None and sboard.confirm.effect == CancelRun("r_b")
+    assert sboard.handle_key("y") == CancelRun("r_b")
+    press(sboard, "R")
+    assert sboard.confirm is not None and "already going" in sboard.confirm.question
+    press(sboard, "esc", "j")
+    assert sboard.handle_key("p") == SetPaused("gamma", False)
+    press(sboard, "o")
+    assert sboard.message == "gamma has not run yet"
+    press(sboard, "j", "c")
+    assert sboard.mode is Mode.NORMAL and "not started yet" in sboard.message
+
+
+def test_card_keys_from_schedules(sboard: Board) -> None:
+    press(sboard, "tab")
+    assert sboard.handle_key("q") == Quit()
+    press(sboard, "l")
+    assert sboard.focus == "cards" and sboard.col == 1
+    press(sboard, "tab", "n")
+    assert sboard.focus == "cards" and sboard.mode is Mode.NEW
+
+
+def test_schedule_cursor_follows_the_name(sboard: Board) -> None:
+    press(sboard, "tab", "j")
+    sboard.set_jobs(JobsResult((Job("aaa"), *JOBS.jobs)))
+    assert sboard.selected_job is not None and sboard.selected_job.name == "beta"
+    sboard.set_jobs(JobsResult(error="gone"))
+    assert sboard.focus == "cards" and sboard.selected_job is None
+
+
+def test_run_and_pause_from_schedule_details(sboard: Board) -> None:
+    sboard.open_pager("alpha", ["x"], run_id="r_a", job="alpha")
+    assert sboard.handle_key("p") == SetPaused("alpha", True)
+    press(sboard, "R")
+    assert sboard.mode is Mode.CONFIRM
+    assert sboard.handle_key("y") == RunJob("alpha")
+    assert sboard.mode is Mode.PAGER  # back in the details
+    sboard.open_pager("card", ["x"])
+    assert sboard.handle_key("R") is None and sboard.mode is Mode.PAGER
+
+
+RUNS = RunsResult((Run("r_3", job="a"), Run("r_2", job="b"), Run("r_1", job="a")))
+
+
+def test_v_opens_history_and_enter_opens_a_log(sboard: Board) -> None:
+    assert sboard.handle_key("v") == OpenRuns("")
+    sboard.show_history("")
+    assert sboard.mode is Mode.RUNS and sboard.history is not None and sboard.history.loading
+    sboard.set_history("", RUNS)
+    press(sboard, "j", "j", "j")
+    assert sboard.history.row == 2
+    assert sboard.handle_key("enter") == OpenLog("r_1")
+    sboard.open_pager("Run log r_1", ["x"], run_id="r_1")
+    press(sboard, "q")
+    assert sboard.mode is Mode.RUNS  # back to the history, not the board
+    assert sboard.handle_key("r") == OpenRuns("")
+    press(sboard, "k", "g")
+    assert sboard.history.row == 0
+    sboard.set_history("", RunsResult((Run("r_4"), *RUNS.runs)))
+    assert sboard.history.selected is not None and sboard.history.selected.id == "r_3"
+    sboard.set_history("other", RunsResult())  # a late answer for a view now closed
+    assert len(sboard.history.runs) == 4
+    press(sboard, "q")
+    assert sboard.mode is Mode.NORMAL and sboard.history is None
+
+
+def test_v_on_a_schedule_shows_only_its_runs(sboard: Board) -> None:
+    press(sboard, "tab", "j")
+    assert sboard.handle_key("v") == OpenRuns("beta")
+
+
+def test_empty_history(sboard: Board) -> None:
+    sboard.show_history("")
+    sboard.set_history("", RunsResult(error="boom"))
+    press(sboard, "enter")
+    assert sboard.message == "No run selected"
+
+
+def test_P_cycles_projects_across_cards_schedules_and_runs() -> None:
+    board = Board()
+    board.set_tasks([task(1, "a", project="shop"), task(2, "b", project="blog"), task(3, "c")])
+    board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"), Job("blog-seo", repo="/y/blog"))))
+    assert board.projects == ["blog", "shop"]
+    press(board, "P")
+    assert board.project == "blog" and board.message == "Project: blog"
+    assert [t.id for t in board.column(0)] == [2]
+    assert [j.name for j in board.schedules] == ["blog-seo"]
+    board.show_history("")
+    board.set_history("", RunsResult((Run("r1", job="shop-ci"), Run("r2", job="blog-seo"))))
+    assert board.history is not None and [r.id for r in board.history.runs] == ["r2"]
+    press(board, "q", "P", "P")
+    assert board.project == "" and board.message == "All projects"
+    assert len(board.column(0)) == 3
+
+
+def test_P_without_projects(board: Board) -> None:
+    board.set_tasks([task(1, "a")])
+    press(board, "P")
+    assert board.project == "" and "No projects yet" in board.message
+
+
+def test_job_project_and_short_name() -> None:
+    assert Job("shop-ci", repo="/src/shop/").project == "shop"
+    assert Job("x", repo="/src/site.git").project == "site"
+    assert Job("x").project == "" and Job("x").short == "x"
+    assert Job("shop-ci", repo="/src/shop").short == "ci"
+    assert Job("shop-", repo="/src/shop").short == "shop-"
+
+
+def test_c_comments_on_a_card(board: Board) -> None:
+    press(board, "c", *"use v2", "backspace", "3")
+    assert board.mode is Mode.COMMENT and board.input == "use v3"
+    assert board.handle_key("enter") == AddComment(1, "use v3")
+    assert board.mode is Mode.NORMAL
+    press(board, "c", "esc")
+    assert board.message == "Cancelled"
+    press(board, "c", " ", "enter")
+    assert board.message == "Empty comment: nothing added"
+
+
+def test_S_starts_claude_and_sets_up_the_runner_first(board: Board) -> None:
+    press(board, "S")
+    assert "has no project" in board.message  # card 1 has none
+    board.set_tasks([task(1, "a", project="shop"), task(2, "b", project="shop")])
+    press(board, "S")
+    assert board.message == "agentcron is not answering, so Claude cannot be started"
+    board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"),)))
+    assert board.handle_key("S") == DraftWorker("shop", 1)  # no runner yet: draft one
+    paused = Job("shop-cards", repo="/x/shop", paused=True)
+    board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"), paused)))
+    assert board.handle_key("S") == DraftWorker("shop", 1)  # paused runners never run: fix
+    runner = Job("shop-cards", repo="/x/shop")  # never fires: no next_fire
+    board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"), runner)))
+    assert [j.name for j in board.schedules] == ["shop-ci"]  # the runner is not a schedule
+    press(board, "S")
+    assert board.confirm is not None and board.confirm.question == "Start Claude on #1 in shop?"
+    assert board.handle_key("y") == StartCard(1, "shop-cards")
+    board.tasks = [dataclasses.replace(board.tasks[0], agent="working")]
+    press(board, "S")
+    assert board.message == "#1 is already being worked on"
+
+
+def test_c_and_S_from_a_cards_details(board: Board) -> None:
+    board.open_pager("Card #2", ["x"], task_id=2)
+    press(board, "c", *"ok", "enter")
+    assert board.mode is Mode.PAGER  # back in the details after the comment
+    board.open_pager("log", ["x"])
+    assert board.handle_key("c") is None and board.mode is Mode.PAGER
+
+
+def test_e_asks_for_a_schedule_change_and_y_applies(sboard: Board) -> None:
+    press(sboard, "tab", "e", *"run at 10")
+    assert sboard.mode is Mode.CHANGE and sboard.change_job == "alpha"
+    assert sboard.handle_key("enter") == ProposeChange("alpha", "run at 10")
+    sboard.open_pager("Proposed change · alpha", ["diff"], job="alpha", proposal=True)
+    assert sboard.handle_key("e") is None and sboard.mode is Mode.PAGER  # not on a proposal
+    assert sboard.handle_key("y") == ApplyChange("alpha")
+    press(sboard, "n")
+    assert sboard.pager is None and sboard.message == "Discarded: nothing was changed"
+    sboard.open_pager("alpha", ["details"], job="alpha")
+    press(sboard, "e", "esc")
+    assert sboard.mode is Mode.PAGER and sboard.message == "Cancelled"
+
+
+def test_moving_into_todo_queues_the_card_for_claude(board: Board) -> None:
+    board.set_tasks(
+        [task(1, "a", project="shop"), task(2, "b"), task(3, "c", "doing", project="shop")]
+    )
+    press(board, "L")
+    assert board.mode is Mode.NORMAL  # without agentcron it is only a move
+    board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"),)))
+    assert board.handle_key("L") == DraftWorker("shop", 1)  # no runner yet: set one up
+    board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"), Job("shop-cards", repo="/x/shop"))))
+    assert board.handle_key("L") == StartCard(1, "shop-cards")  # no question: the move is it
+    press(board, "j")
+    assert board.handle_key("L") == Move(2, "todo")  # no project: nobody to take it
+    board.tasks = [dataclasses.replace(board.tasks[2], agent="working")]
+    board.col = 2
+    assert board.handle_key("H") == Move(3, "todo")  # being worked on: a plain move
+
+
+def test_a_opens_the_chat_from_cards_and_schedules(board: Board) -> None:
+    assert press(board, "a") == [OpenChat()]
+    board.set_jobs(JobsResult((Job("shop-ci"),)))
+    board.focus = "schedules"
+    assert press(board, "a") == [OpenChat()]
+
+
+def test_d_closes_and_x_deletes_also_from_the_details(board: Board) -> None:
+    assert press(board, "d") == [Move(1, "done")]
+    assert press(board, "x") == [None] and board.mode is Mode.CONFIRM
+    assert press(board, "y") == [Delete(1)]
+    board.open_pager("#1", [], task_id=1)
+    assert press(board, "d") == [Move(1, "done")]
+    press(board, "x")
+    assert board.mode is Mode.CONFIRM and not board.pagers
+    board.set_tasks([task(9, "old", "done")])
+    assert press(board, "y", "l", "l", "l", "d") == [Delete(1), None, None, None, None]
+    assert board.message == "#9 is already done"

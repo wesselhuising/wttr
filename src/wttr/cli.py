@@ -1,0 +1,387 @@
+"""Command line: add, list, show, move, rm, comment, start, next; no arguments opens the board."""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import sqlite3
+import sys
+from collections.abc import Sequence
+from typing import Any, Callable
+
+from . import __version__
+from .paths import db_path, move_legacy
+from .project import detect_project
+from .sanitize import clean_line, clean_text, pad, text_width
+from .storage import (
+    AGENT_LABELS,
+    OWNER,
+    STATUS_LABELS,
+    STATUSES,
+    Comment,
+    Store,
+    StoreError,
+    Task,
+    parse_status,
+)
+
+PROG = "wttr"
+
+
+def _status(value: str) -> str:
+    try:
+        return parse_status(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="A kanban board for work found by scheduled agentcron runs. "
+        "Run without a command to open the board.",
+    )
+    parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="command")
+
+    init = sub.add_parser(
+        "init",
+        help="put this repository's schedules on the board (asks before creating jobs)",
+        description="Draft wttr.json from the repo (skills, checks, setup), open "
+        "an interactive session in the installed agent CLI (claude, codex, opencode or gemini) "
+        "to finish it with you, then show every agentcron job it would create and ask.",
+    )
+    init.add_argument("path", nargs="?", default="", help="a folder in the repo (default: here)")
+    init.add_argument("--harness", choices=["claude", "codex", "opencode", "gemini"])
+    init.add_argument("--no-agent", action="store_true", help="only draft the file and import")
+    chat = sub.add_parser(
+        "chat",
+        help="ask wttr: an agent session that knows the board (a in the board)",
+        description="Open the installed agent CLI (claude, codex, opencode or gemini) in an "
+        "interactive session that starts with the projects, schedules, running runs and open "
+        "cards. Ask anything, or change schedules, permissions and cards with it; it asks "
+        "before each change, as the CLI always does.",
+    )
+    chat.add_argument("--harness", choices=["claude", "codex", "opencode", "gemini"])
+    chat.add_argument("--project", help="focus on this project (default: the git repository)")
+    imp = sub.add_parser(
+        "import",
+        help="create or update the agentcron jobs wttr.json describes",
+        description="Show the job files wttr.json asks for, compared with the ones "
+        "there now, and write them after you answer y. agentcron must accept each one.",
+    )
+    imp.add_argument("path", nargs="?", default="", help="a folder in the repo (default: here)")
+    imp.add_argument("--check", action="store_true", help="check and show the plan; write nothing")
+    add = sub.add_parser(
+        "add",
+        help="file a task in Inbox (or count a repeat)",
+        description="File a task in Inbox. Inside an agentcron run the schedule and run are "
+        "taken from AGENTCRON_JOB and AGENTCRON_RUN_ID, and the project from git. Filing the "
+        "same title again for the same schedule and project raises its seen counter.",
+    )
+    add.add_argument("title")
+    add.add_argument("--body", default="", help="details")
+    add.add_argument("--project", help="project name (default: the git repository)")
+    add.add_argument("--job", help="schedule name (default: $AGENTCRON_JOB)")
+    add.add_argument("--run-id", help="run id (default: $AGENTCRON_RUN_ID)")
+
+    ls = sub.add_parser("list", help="list tasks")
+    ls.add_argument("--status", type=_status, help=f"one of: {', '.join(STATUSES)}")
+    ls.add_argument("--job", help="only tasks from this schedule")
+    ls.add_argument("--project", help="only tasks from this project")
+    ls.add_argument("--json", action="store_true", help="print JSON")
+
+    show = sub.add_parser("show", help="show one task and the runs that reported it")
+    show.add_argument("id", type=int)
+    show.add_argument("--json", action="store_true", help="print JSON")
+
+    move = sub.add_parser("move", help="move a task to another column")
+    move.add_argument("id", type=int)
+    move.add_argument("status", type=_status, help=f"one of: {', '.join(STATUSES)}")
+
+    rm = sub.add_parser("rm", help="delete a task")
+    rm.add_argument("id", type=int)
+
+    comment = sub.add_parser(
+        "comment",
+        help="add a comment to a task (--done or --ask to hand it back)",
+        description="Add a comment. Inside an agentcron run it is signed with the schedule's "
+        "name. --done moves the task to Done; --ask moves it back to Inbox marked 'needs you'.",
+    )
+    comment.add_argument("id", type=int)
+    comment.add_argument("text")
+    hand_back = comment.add_mutually_exclusive_group()
+    hand_back.add_argument("--done", action="store_true", help="the work is finished")
+    hand_back.add_argument("--ask", action="store_true", help="the owner must answer first")
+
+    start = sub.add_parser(
+        "start", help="queue a task for its project's worker job (press S in the board)"
+    )
+    start.add_argument("id", type=int)
+
+    nxt = sub.add_parser(
+        "next",
+        help="claim the oldest queued task (for worker jobs)",
+        description="Claim the oldest queued task of this project: it moves to Doing and is "
+        "printed with its details and comments. Prints 'No queued tasks.' when there are none.",
+    )
+    nxt.add_argument("--project", help="project name (default: the git repository)")
+    nxt.add_argument("--json", action="store_true", help="print JSON (null when none)")
+    return parser
+
+
+def _say(text: str) -> None:
+    print(clean_line(text))
+
+
+def cmd_add(args: argparse.Namespace, store: Store) -> int:
+    job = args.job if args.job is not None else os.environ.get("AGENTCRON_JOB", "")
+    run_id = args.run_id if args.run_id is not None else os.environ.get("AGENTCRON_RUN_ID", "")
+    project = args.project if args.project is not None else detect_project()
+    result = store.add(args.title, args.body, project=project, job=job, run_id=run_id)
+    task = result.task
+    if result.created:
+        _say(f"Filed #{task.id} in Inbox: {task.title}")
+    else:
+        _say(
+            f"Already on the board as #{task.id} ({STATUS_LABELS[task.status]}), "
+            f"now seen {task.seen} times: {task.title}"
+        )
+    return 0
+
+
+def _task_json(task: Task) -> dict[str, Any]:
+    return dataclasses.asdict(task)
+
+
+def cmd_list(args: argparse.Namespace, store: Store) -> int:
+    tasks = store.tasks(status=args.status, job=args.job, project=args.project)
+    order = {status: i for i, status in enumerate(STATUSES)}
+    tasks.sort(key=lambda t: order[t.status])  # stable: newest first within a column
+    if args.json:
+        print(json.dumps([_task_json(t) for t in tasks], indent=2, ensure_ascii=False))
+        return 0
+    if not tasks:
+        print("No tasks.")
+        return 0
+    head = ("ID", "STATUS", "PROJECT", "SCHEDULE", "SEEN", "TITLE")
+    rows = [
+        (f"#{t.id}", STATUS_LABELS[t.status], t.project or "-", t.job or "-", str(t.seen), t.title)
+        for t in tasks
+    ]
+    widths = [
+        min(30, max(text_width(clean_line(row[i])) for row in [head, *rows])) for i in range(5)
+    ]
+    for row in [head, *rows]:
+        cells = [pad(clean_line(row[i]), widths[i]) for i in range(5)]
+        print("  ".join([*cells, clean_line(row[5])]).rstrip())
+    return 0
+
+
+def _print_comments(comments: list[Comment]) -> None:
+    if not comments:
+        return
+    print()
+    print("Comments:")
+    for c in comments:
+        _say(f"  {c.created_at[:16].replace('T', ' ')}  {c.author}:")
+        for line in clean_text(c.body).splitlines():
+            print(f"    {line}")
+
+
+def cmd_show(args: argparse.Namespace, store: Store) -> int:
+    task = store.get(args.id)
+    if task is None:
+        raise StoreError(f"no task #{args.id}")
+    sightings = store.sightings(task.id)
+    comments = store.comments(task.id)
+    if args.json:
+        data = _task_json(task)
+        data["sightings"] = [dataclasses.asdict(s) for s in sightings]
+        data["comments"] = [dataclasses.asdict(c) for c in comments]
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return 0
+    _say(f"#{task.id} {task.title}")
+    for label, value in (
+        ("Status", STATUS_LABELS[task.status]),
+        ("Agent", AGENT_LABELS.get(task.agent, "-")),
+        ("Project", task.project or "-"),
+        ("Schedule", task.job or "-"),
+        ("Last run", task.run_id or "-"),
+        ("Seen", str(task.seen)),
+        ("Created", task.created_at),
+        ("Updated", task.updated_at),
+    ):
+        _say(f"  {label:<9} {value}")
+    if task.body:
+        print()
+        print(clean_text(task.body))
+    runs = [s for s in sightings if s.run_id]
+    if runs:
+        print()
+        print("Reported by:")
+        for s in runs:
+            _say(f"  {s.seen_at}  {s.job or '-'}  {s.run_id}   (agentcron logs {s.run_id})")
+    _print_comments(comments)
+    return 0
+
+
+def cmd_move(args: argparse.Namespace, store: Store) -> int:
+    task = store.move(args.id, args.status)
+    _say(f"Moved #{task.id} to {STATUS_LABELS[task.status]}")
+    return 0
+
+
+def cmd_comment(args: argparse.Namespace, store: Store) -> int:
+    author = os.environ.get("AGENTCRON_JOB", "") or OWNER
+    run_id = os.environ.get("AGENTCRON_RUN_ID", "")
+    status, agent = (
+        ("done", "") if args.done else ("inbox", "waiting") if args.ask else (None, None)
+    )
+    task = store.comment(
+        args.id, args.text, author=author, run_id=run_id, status=status, agent=agent
+    )
+    where = f"; moved to {STATUS_LABELS[task.status]}" if status else ""
+    asked = " and marked 'needs you'" if args.ask else ""
+    _say(f"Commented on #{task.id}{where}{asked}")
+    return 0
+
+
+def cmd_start(args: argparse.Namespace, store: Store) -> int:
+    task = store.start(args.id)
+    worker = f"{task.project}-cards" if task.project else "<project>-cards"
+    _say(f"Queued #{task.id} in To do. Start the worker: agentcron run {worker}")
+    return 0
+
+
+def cmd_next(args: argparse.Namespace, store: Store) -> int:
+    project = args.project if args.project is not None else detect_project()
+    task = store.claim(
+        project=project,
+        job=os.environ.get("AGENTCRON_JOB", ""),
+        run_id=os.environ.get("AGENTCRON_RUN_ID", ""),
+    )
+    if args.json:
+        data = None
+        if task is not None:
+            data = _task_json(task)
+            data["comments"] = [dataclasses.asdict(c) for c in store.comments(task.id)]
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return 0
+    if task is None:
+        print("No queued tasks.")
+        return 0
+    _say(f"#{task.id} {task.title}")
+    _say(f"  Project   {task.project or '-'}")
+    if task.job:
+        _say(f"  Found by  {task.job}")
+    print()
+    print(clean_text(task.body) if task.body else "(no details)")
+    _print_comments(store.comments(task.id))
+    print()
+    print("When you are done:      " + f'{PROG} comment {task.id} "what you did" --done')
+    print("If the owner must decide: " + f'{PROG} comment {task.id} "your question" --ask')
+    return 0
+
+
+def cmd_rm(args: argparse.Namespace, store: Store) -> int:
+    if not store.delete(args.id):
+        raise StoreError(f"no task #{args.id}")
+    print(f"Deleted #{args.id}")
+    return 0
+
+
+def cmd_chat(args: argparse.Namespace, store: Store) -> int:
+    import datetime as dt
+    import subprocess
+
+    from .agentcron import Client
+    from .chat import context, project_dirs, session, start_dir
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(f"{PROG}: the chat needs a terminal", file=sys.stderr)
+        return 2
+    jobs = Client().list_jobs()
+    project = args.project or ""
+    if not project:
+        here = detect_project()
+        project = here if here in project_dirs(jobs) else ""
+    now = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M, UTC%z")
+    text = context(store.tasks(), jobs, project=project, now=now)
+    chat = session(
+        text,
+        cwd=start_dir(project, jobs, os.getcwd()),
+        dirs=list(project_dirs(jobs).values()),
+        wanted=args.harness or "",
+    )
+    if chat is None:
+        print(f"{PROG}: no agent CLI found; install claude, codex or opencode", file=sys.stderr)
+        return 1
+    return subprocess.run(chat.argv, cwd=chat.cwd, check=False).returncode
+
+
+COMMANDS: dict[str, Callable[[argparse.Namespace, Store], int]] = {
+    "chat": cmd_chat,
+    "add": cmd_add,
+    "list": cmd_list,
+    "show": cmd_show,
+    "move": cmd_move,
+    "rm": cmd_rm,
+    "comment": cmd_comment,
+    "start": cmd_start,
+    "next": cmd_next,
+}
+
+
+def open_board() -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(f"{PROG}: the board needs a terminal; see '{PROG} --help'", file=sys.stderr)
+        return 2
+    from .agentcron import Client
+    from .app import Controller
+    from .ui import run
+
+    with Store(db_path()) as store:
+        run(Controller(store, Client()))
+    return 0
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    from .agentcron import Client
+    from .setup import repo_root, run_import, run_init
+
+    repo = repo_root(args.path)
+    if repo is None:
+        print(f"{PROG}: {args.path or 'this folder'} is not in a git repository", file=sys.stderr)
+        return 1
+    if args.command == "import":
+        return run_import(repo, check=args.check, client=Client(), out=sys.stdout)
+    return run_init(
+        repo, harness=args.harness or "", agent=not args.no_agent, client=Client(), out=sys.stdout
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not os.environ.get("WTTR_DB"):
+        for moved in move_legacy():
+            print(f"{PROG}: moved {moved}", file=sys.stderr)
+    try:
+        if args.command is None:
+            return open_board()
+        if args.command in ("init", "import"):
+            return cmd_setup(args)
+        with Store(db_path()) as store:
+            if store.backup_path is not None:
+                print(
+                    f"{PROG}: upgraded the database; backup at {store.backup_path}", file=sys.stderr
+                )
+            return COMMANDS[args.command](args, store)
+    except (StoreError, ValueError) as exc:
+        print(f"{PROG}: {clean_line(str(exc))}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as exc:
+        print(f"{PROG}: database error ({db_path()}): {clean_line(str(exc))}", file=sys.stderr)
+        return 1

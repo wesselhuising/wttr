@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+import pytest
+
+from wttr.page import Section, kv, layout, plain, text_lines
+from wttr.sanitize import text_width
+
+SECTIONS = [
+    Section("Card #1", [[("A title", "title")], [], kv("Folder", "/very/long/path/" * 8)]),
+    Section("Details", text_lines("\x1b[2Jline one\nline two 修复登录页面")),
+    Section("Empty"),
+]
+
+
+def words(rows: list[list[tuple[str, str]]]) -> list[str]:
+    return ["".join(t for t, _ in r) for r in rows]
+
+
+@pytest.mark.parametrize("width", [0, 1, 3, 4, 10, 30, 80, 200])
+def test_every_row_is_exactly_as_wide_as_asked(width: int) -> None:
+    for r in layout(SECTIONS, width):
+        assert sum(text_width(t) for t, _ in r) == width
+        assert all("\x1b" not in t for t, _ in r)
+
+
+def test_frames_titles_and_hanging_labels() -> None:
+    rows = words(layout(SECTIONS, 40))
+    assert rows[0].startswith("╭─ Card #1 ") and rows[0].endswith("╮")
+    start = next(i for i, r in enumerate(rows) if "Folder" in r)
+    folder = rows[start : rows.index(next(r for r in rows if r.startswith("╰")))]
+    assert len(folder) > 2  # the long path wraps under its value, not under the label
+    assert all(r[2:12].strip() in ("", "Folder") for r in folder)
+    assert "".join(r[12:-2].strip() for r in folder) == "/very/long/path/" * 8
+    assert "│ -" in "\n".join(rows)  # an empty section says so
+    assert rows.count("") == 0 and rows[len(rows) // 2] != ""
+
+
+def test_plain_and_kv() -> None:
+    assert plain(SECTIONS[0])[2].startswith("Folder    /very")
+    assert kv("State", "ok", "ok") == [("State     ", "dim"), ("ok", "ok")]

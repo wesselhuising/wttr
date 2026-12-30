@@ -255,6 +255,3 @@ Jobs wttr wrote stay in agentcron; remove them with `agentcron rm <name>`.
 ## License
 
 MIT
-# wttr
-# wttr
-# wttr

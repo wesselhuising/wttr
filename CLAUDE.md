@@ -1,0 +1,54 @@
+# wttr
+
+A terminal kanban board for tasks filed by scheduled agentcron runs. Read README.md for usage.
+
+## Commands
+
+```sh
+uv sync                          # dev environment (.venv)
+uv run pytest                    # tests
+uv run ruff check . && uv run ruff format --check .
+uv run mypy                      # strict
+uv run wttr           # run from source; set WTTR_DB to a scratch file first
+```
+
+All four checks must pass before a commit. Small commits; never push or add a remote unless asked.
+
+## Layout (src/wttr)
+
+| Module | Job | Imports curses? |
+|---|---|---|
+| `sanitize.py` | strip control/escape/bidi characters; cell widths, fit, pad, wrap | no |
+| `storage.py` | SQLite, migrations, dedup, transactions | no |
+| `paths.py` | database location | no |
+| `agentcron.py` | `agentcron ls --json` and `agentcron logs` via subprocess | no |
+| `project.py` | project name via `git rev-parse --git-common-dir` | no |
+| `board.py` | view state and key handling; returns Effects | no |
+| `page.py` | framed sections: the one look every screen uses (`layout`, `box`, `kv`) | no |
+| `editing.py` | change a schedule by asking Claude: copies, diff, apply on y | no |
+| `manifest.py` | wttr.json → job specs with the standard parts; plan vs job files | no |
+| `setup.py` | `init` (scan, agent CLI session) and `import` (show, ask, write) | no |
+| `chat.py` | `a` / `wttr chat`: board snapshot + guide → interactive agent CLI command | no |
+| `worker.py` | draft or repair a project's card runner from its jobs | no |
+| `transcript.py` | stream-json run logs → readable sections | no |
+| `render.py` | Board → rows of (text, style) segments | no |
+| `app.py` | Controller: applies Effects to store/agentcron, background calls | no |
+| `ui.py` | curses drawing and key translation only | yes |
+| `cli.py` | argparse commands; no arguments opens the board | no (lazy) |
+
+## Rules
+
+- Standard library only at runtime. Python 3.9 syntax (`from __future__ import annotations`;
+  no `match`, no runtime `X | Y`). mypy targets 3.10 (its oldest); CI runs tests on 3.9.
+- Every screen uses `page.py`'s framed sections, like the main board; no plain text pages.
+- Keep logic out of `ui.py`. New keys go in `board.py` with a test in `tests/test_board.py`.
+- Task text and agentcron output are untrusted: clean with `sanitize` before display or
+  print; parameterised SQL only; subprocess with argument lists, never `shell=True`;
+  validate run ids before passing them to agentcron.
+- Talk to agentcron only through its CLI, never its database. Every call has a timeout and
+  returns an error string instead of raising; the board must work without agentcron.
+- Never use the `AGENTCRON_` prefix for our settings (agentcron strips it). Ours is `WTTR_`.
+- Schema changes: append to `MIGRATIONS` in `storage.py`, never edit a released one; add a
+  test that migrates an old database without losing tasks.
+- Writes go through `Store._tx()` (BEGIN IMMEDIATE); several runs may write at once.
+- Keep it small: no web UI, no plugins, no background agents.

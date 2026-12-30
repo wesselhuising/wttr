@@ -1,0 +1,840 @@
+"""Board state and key handling, free of curses so it can be tested.
+
+Keys arrive as names: single characters ("h", "G", "/"), or "left", "right", "up",
+"down", "enter", "esc", "backspace", "pageup", "pagedown", "resize". handle_key changes
+the view state and returns an Effect when the store or agentcron must be touched; the
+controller (app.py) carries it out.
+"""
+
+from __future__ import annotations
+
+import enum
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Union
+
+from .agentcron import ACTIVE_STATES, Job, JobsResult, Run, RunsResult
+from .page import KEY_WIDTH, Row, Section, layout, plain
+from .storage import MAX_COMMENT, MAX_TITLE, STATUS_LABELS, STATUSES, Task
+
+WORKER_SUFFIX = "-cards"
+
+
+def worker_job(project: str) -> str:
+    """A project's card runner: the never-firing agentcron job that runs started cards."""
+    return f"{project}{WORKER_SUFFIX}" if project else ""
+
+
+def is_runner(name: str) -> bool:
+    """Card runners are run settings, not schedules: the board keeps them out of that list."""
+    return name.endswith(WORKER_SUFFIX)
+
+
+COLUMNS = len(STATUSES)
+
+
+class Mode(enum.Enum):
+    NORMAL = "normal"
+    FILTER = "filter"
+    NEW = "new"
+    CONFIRM = "confirm"
+    PAGER = "pager"
+    RUNS = "runs"
+    COMMENT = "comment"
+    CHANGE = "change"
+
+
+@dataclass(frozen=True)
+class Quit:
+    pass
+
+
+@dataclass(frozen=True)
+class Refresh:
+    pass
+
+
+@dataclass(frozen=True)
+class Move:
+    task_id: int
+    status: str
+
+
+@dataclass(frozen=True)
+class Delete:
+    task_id: int
+
+
+@dataclass(frozen=True)
+class Create:
+    title: str
+
+
+@dataclass(frozen=True)
+class OpenDetail:
+    task_id: int
+
+
+@dataclass(frozen=True)
+class OpenLog:
+    run_id: str
+
+
+@dataclass(frozen=True)
+class OpenSchedule:
+    name: str
+
+
+@dataclass(frozen=True)
+class RunJob:
+    name: str
+
+
+@dataclass(frozen=True)
+class SetPaused:
+    name: str
+    paused: bool
+
+
+@dataclass(frozen=True)
+class CancelRun:
+    run_id: str
+
+
+@dataclass(frozen=True)
+class AddComment:
+    task_id: int
+    text: str
+
+
+@dataclass(frozen=True)
+class StartCard:
+    task_id: int
+    worker: str  # the project's worker job, <project>-cards
+
+
+@dataclass(frozen=True)
+class ProposeChange:
+    job: str
+    request: str
+
+
+@dataclass(frozen=True)
+class ApplyChange:
+    job: str
+
+
+@dataclass(frozen=True)
+class DraftWorker:
+    project: str
+    task_id: int = 0  # the card to start once the runner exists
+
+
+@dataclass(frozen=True)
+class OpenChat:
+    """Hand the terminal to an agent session that knows the board (key a)."""
+
+
+@dataclass(frozen=True)
+class OpenRuns:
+    job: str  # "" for every schedule
+
+
+Effect = Union[
+    Quit, Refresh, Move, Delete, Create, OpenDetail, OpenLog, OpenSchedule, RunJob, SetPaused,
+    CancelRun, OpenRuns, OpenChat, AddComment, StartCard, ProposeChange, ApplyChange,
+    DraftWorker,
+]  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Confirm:
+    """A y/N question; effect is returned only on y."""
+
+    question: str
+    effect: Effect
+    refused: str
+
+
+HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "Chat",
+        (
+            (
+                "a",
+                "ask wttr: an agent session (claude, codex or opencode) that knows the "
+                "projects, schedules and cards, and can change them with you; quit it to return",
+            ),
+        ),
+    ),
+    (
+        "Cards",
+        (
+            ("h / l", "previous / next column (or ← →)"),
+            ("j / k", "next / previous card (or ↓ ↑)"),
+            ("g / G", "first / last card in the column"),
+            ("H / L", "move the card one column left / right"),
+            ("enter", "open the card: details and the runs that reported it"),
+            ("o", "open the log of the run that last reported the card"),
+            ("n", "new card in Inbox"),
+            ("c", "comment on the card: feedback for you or for Claude"),
+            ("S", "start Claude on the card; moving it into To do does the same"),
+            ("d", "close the card: move it to Done"),
+            ("x", "delete the card (asks first)"),
+            ("/", "filter cards; enter keeps it, esc clears it"),
+            ("P", "show one project, the next, … then all again"),
+            ("r", "reload cards and schedules"),
+            ("v", "run history of every schedule"),
+            ("tab  s", "switch between the cards and the schedules"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ),
+    ),
+    (
+        "Schedules (after tab)",
+        (
+            ("j / k", "next / previous schedule"),
+            ("enter", "details: settings, next fires and recent runs"),
+            ("R", "start a run now (asks first)"),
+            ("p", "pause or resume the schedule"),
+            ("o", "open the log of its last run"),
+            ("c", "cancel the run that is going on (asks first)"),
+            ("v", "its run history"),
+            ("e", "change it: ask Claude, see the diff, y applies"),
+            ("esc  tab", "back to the cards"),
+        ),
+    ),
+    (
+        "Details, logs and history",
+        (
+            ("j / k", "scroll, or pick a run in the history"),
+            ("g / G", "top / bottom"),
+            ("space  b", "page down / up"),
+            ("enter  o", "open the run's log"),
+            ("R  p", "run now / pause or resume, in a schedule's details"),
+            ("c  S", "comment / start Claude, in a card's details"),
+            ("d  x", "close / delete, in a card's details"),
+            ("q  esc", "back"),
+        ),
+    ),
+)
+
+
+def help_sections() -> list[Section]:
+    return [
+        Section(title, [[(f"{key:<{KEY_WIDTH}}", "key"), (what, "normal")] for key, what in keys])
+        for title, keys in HELP
+    ]
+
+
+@dataclass
+class Pager:
+    title: str
+    sections: list[Section]
+    run_id: str = ""
+    job: str = ""
+    offset: int = 0
+    task_id: int = 0  # a card's details: c and S act on that card
+    proposal: bool = False  # a drafted schedule change: y applies, n discards
+    log: bool = False  # a run's log: refreshed while the run is going
+    live: bool = False
+    follow: bool = False  # stay at the bottom as new lines arrive
+
+    @property
+    def lines(self) -> list[str]:
+        """Every line's words, without frames or styles."""
+        return [text for section in self.sections for text in plain(section)]
+
+
+@dataclass
+class History:
+    """The run history view: recent runs of one schedule, or of all."""
+
+    job: str
+    runs: tuple[Run, ...] = ()
+    error: str = ""
+    loading: bool = True
+    row: int = 0
+
+    @property
+    def selected(self) -> Run | None:
+        return self.runs[self.row] if 0 <= self.row < len(self.runs) else None
+
+
+@dataclass
+class Board:
+    tasks: list[Task] = field(default_factory=list)
+    col: int = 0
+    rows: list[int] = field(default_factory=lambda: [0] * COLUMNS)
+    filter: str = ""
+    mode: Mode = Mode.NORMAL
+    input: str = ""
+    message: str = ""
+    pagers: list[Pager] = field(default_factory=list)
+    jobs: JobsResult | None = None
+    jobs_loading: bool = False
+    width: int = 80
+    height: int = 24
+    confirm: Confirm | None = None
+    focus: str = "cards"  # or "schedules"
+    sched: int = 0
+    history: History | None = None
+    project: str = ""  # show only this project; "" shows all
+    comment_on: int = 0  # the card a comment being typed is for
+    change_job: str = ""  # the schedule a change request being typed is for
+    comment_counts: dict[int, int] = field(default_factory=dict)
+
+    # -- data ------------------------------------------------------------------------------
+
+    def set_tasks(self, tasks: Sequence[Task], select_id: int | None = None) -> None:
+        """Replace the cards, keeping the cursor on the same card where possible."""
+        if select_id is None and self.selected is not None:
+            select_id = self.selected.id
+        self.tasks = list(tasks)
+        self._clamp()
+        if select_id is not None:
+            self.select(select_id)
+
+    def set_jobs(self, jobs: JobsResult) -> None:
+        """Replace the schedules, keeping the cursor on the same schedule where possible."""
+        keep = self.selected_job.name if self.selected_job else None
+        self.jobs = jobs
+        names = [job.name for job in self.schedules]
+        if keep in names:
+            self.sched = names.index(keep)
+        self.sched = max(0, min(self.sched, len(names) - 1))
+        if not names and self.focus == "schedules":
+            self.focus = "cards"
+
+    def show_history(self, job: str) -> None:
+        if self.history is None or self.history.job != job:
+            self.history = History(job)
+        self.history.loading = True
+        self.mode = Mode.RUNS
+
+    def set_history(self, job: str, result: RunsResult) -> None:
+        history = self.history
+        if history is None or history.job != job:
+            return  # closed, or another view was opened meanwhile
+        keep = history.selected.id if history.selected else None
+        runs = tuple(r for r in result.runs if self.in_project(self.job_project(r.job)))
+        history.runs, history.error, history.loading = runs, result.error, False
+        ids = [run.id for run in result.runs]
+        history.row = ids.index(keep) if keep in ids else 0 if keep is None else history.row
+        history.row = max(0, min(history.row, len(ids) - 1))
+
+    def history_height(self) -> int:
+        # title bar, blank row, frame, column names, frame, footer
+        return max(1, self.height - 3 - self.spacious - (2 if self.width >= 20 else 0))
+
+    def _back(self) -> None:
+        """Leave a pager or question for what is under it."""
+        if self.pagers:
+            self.mode = Mode.PAGER
+        elif self.history is not None:
+            self.mode = Mode.RUNS
+        else:
+            self.mode = Mode.NORMAL
+
+    @property
+    def all_jobs(self) -> tuple[Job, ...]:
+        return self.jobs.jobs if self.jobs else ()
+
+    @property
+    def schedules(self) -> tuple[Job, ...]:
+        """The schedules shown: those of the chosen project, or all; card runners are not."""
+        return tuple(
+            job for job in self.all_jobs if self.in_project(job.project) and not is_runner(job.name)
+        )
+
+    def cycle_project(self) -> None:
+        names = self.projects
+        if not names:
+            self.message = "No projects yet: cards and schedules get one from their folder"
+            return
+        order = ["", *names]
+        current = order.index(self.project) if self.project in order else 0
+        self.project = order[(current + 1) % len(order)]
+        keep = self.selected.id if self.selected else None
+        self._clamp()
+        if keep is not None:
+            self.select(keep)
+        self.set_jobs(self.jobs or JobsResult())
+        self.message = f"Project: {self.project}" if self.project else "All projects"
+
+    @property
+    def selected_job(self) -> Job | None:
+        jobs = self.schedules
+        return jobs[self.sched] if 0 <= self.sched < len(jobs) else None
+
+    def set_size(self, width: int, height: int) -> None:
+        self.width, self.height = max(0, width), max(0, height)
+        if self.pagers:
+            self._scroll(0)
+
+    @property
+    def projects(self) -> list[str]:
+        """Every project the cards and schedules know, sorted."""
+        names = {t.project for t in self.tasks} | {j.project for j in self.all_jobs}
+        return sorted(name for name in names if name)
+
+    def in_project(self, project: str) -> bool:
+        return not self.project or project == self.project
+
+    def job_project(self, name: str) -> str:
+        job = self.jobs.get(name) if self.jobs else None
+        return job.project if job else ""
+
+    def matches(self, task: Task) -> bool:
+        if not self.in_project(task.project):
+            return False
+        if not self.filter:
+            return True
+        needle = self.filter.casefold()
+        haystack = (task.title, task.body, task.project, task.job, f"#{task.id}")
+        return any(needle in text.casefold() for text in haystack)
+
+    def column(self, index: int) -> list[Task]:
+        status = STATUSES[index]
+        return [t for t in self.tasks if t.status == status and self.matches(t)]
+
+    @property
+    def selected(self) -> Task | None:
+        cards = self.column(self.col)
+        return cards[self.rows[self.col]] if cards else None
+
+    def select(self, task_id: int) -> bool:
+        for index in range(COLUMNS):
+            for row, task in enumerate(self.column(index)):
+                if task.id == task_id:
+                    self.col, self.rows[index] = index, row
+                    return True
+        return False
+
+    def _clamp(self) -> None:
+        for index in range(COLUMNS):
+            self.rows[index] = max(0, min(self.rows[index], len(self.column(index)) - 1))
+
+    # -- pagers ----------------------------------------------------------------------------
+
+    def open_pager(
+        self,
+        title: str,
+        content: Sequence[str] | Sequence[Section],
+        run_id: str = "",
+        job: str = "",
+        *,
+        log: bool = False,
+        live: bool = False,
+        task_id: int = 0,
+        proposal: bool = False,
+    ) -> None:
+        """Open a page over the board; plain lines get one frame titled Output."""
+        if content and all(isinstance(item, Section) for item in content):
+            sections = [item for item in content if isinstance(item, Section)]
+        else:
+            sections = [Section("Output", [[(str(line), "normal")] for line in content])]
+        pager = Pager(
+            title,
+            sections,
+            run_id=run_id,
+            job=job,
+            task_id=task_id,
+            proposal=proposal,
+            log=log,
+            live=live,
+            follow=live,
+        )
+        self.pagers.append(pager)
+        if live:
+            self._scroll(0, to=len(self.pager_lines()))
+        self.mode = Mode.PAGER
+
+    @property
+    def pager(self) -> Pager | None:
+        return self.pagers[-1] if self.pagers else None
+
+    @property
+    def spacious(self) -> bool:
+        """Tall enough for a blank row under the title bar, as on every screen."""
+        return self.height >= 16
+
+    def pager_height(self) -> int:
+        return max(1, self.height - 2 - self.spacious)
+
+    def pager_lines(self) -> list[Row]:
+        pager = self.pager
+        return layout(pager.sections, self.width) if pager else []
+
+    def update_detail(self, task_id: int, sections: list[Section]) -> bool:
+        """New content for the open details of a card, keeping the scroll position."""
+        pager = self.pager
+        if pager is None or not task_id or pager.task_id != task_id:
+            return False
+        pager.sections = sections
+        self._scroll(0)
+        return True
+
+    def update_log(self, run_id: str, sections: list[Section], live: bool) -> bool:
+        """New content for the open log of run_id; False when that log is not on top."""
+        pager = self.pager
+        if pager is None or not pager.log or pager.run_id != run_id:
+            return False
+        pager.sections, pager.live = sections, live
+        self._scroll(0, to=len(self.pager_lines()) if pager.follow else None)
+        return True
+
+    def _scroll(self, delta: int, *, to: int | None = None) -> None:
+        pager = self.pager
+        if pager is None:
+            return
+        top = max(0, len(self.pager_lines()) - self.pager_height())
+        target = to if to is not None else pager.offset + delta
+        pager.offset = max(0, min(target, top))
+        pager.follow = pager.offset >= top
+
+    # -- keys ------------------------------------------------------------------------------
+
+    def handle_key(self, key: str) -> Effect | None:
+        if key == "resize":
+            return None
+        handler = {
+            Mode.NORMAL: self._normal,
+            Mode.FILTER: self._filter_key,
+            Mode.NEW: self._new_key,
+            Mode.CONFIRM: self._confirm_key,
+            Mode.PAGER: self._pager_key,
+            Mode.RUNS: self._runs_key,
+            Mode.COMMENT: self._comment_key,
+            Mode.CHANGE: self._change_key,
+        }[self.mode]
+        return handler(key)
+
+    def task(self, task_id: int) -> Task | None:
+        return next((t for t in self.tasks if t.id == task_id), None)
+
+    def _card_action(self, task: Task, key: str) -> Effect | None:
+        """c comments; S starts the card runner; d closes (to Done); x deletes (asks)."""
+        if key == "c":
+            self.mode, self.input, self.comment_on = Mode.COMMENT, "", task.id
+            return None
+        if key == "d":
+            if task.status == "done":
+                self.message = f"#{task.id} is already done"
+                return None
+            return Move(task.id, "done")
+        if key == "x":
+            self._ask(f"Delete #{task.id} “{task.title}”?", Delete(task.id), "Not deleted")
+            return None
+        return self._start(task, ask=True)
+
+    def _start(self, task: Task, *, ask: bool) -> Effect | None:
+        """Queue the card for its project's card runner (setting one up first if needed)."""
+        if task.agent == "working":
+            self.message = f"#{task.id} is already being worked on"
+            return None
+        worker = worker_job(task.project)
+        if not worker:
+            self.message = f"#{task.id} has no project, so Claude cannot be started on it"
+        elif self.jobs is None or (self.jobs.error and not self.jobs.jobs):
+            self.message = "agentcron is not answering, so Claude cannot be started"
+        elif self.jobs.get(worker) is None or self._runner_broken(worker):
+            return DraftWorker(task.project, task.id)
+        elif not ask:
+            return StartCard(task.id, worker)
+        else:
+            question = f"Start Claude on #{task.id} in {task.project}?"
+            self._ask(question, StartCard(task.id, worker), "Not started")
+        return None
+
+    def _runner_broken(self, name: str) -> bool:
+        """A paused runner never runs: agentcron skips queued runs of paused jobs."""
+        job = self.jobs.get(name) if self.jobs else None
+        return job is not None and (job.paused or bool(job.next_fire))
+
+    def _ask(self, question: str, effect: Effect, refused: str) -> None:
+        self.confirm, self.mode = Confirm(question, effect, refused), Mode.CONFIRM
+
+    def _run_actions(self, job: Job, key: str) -> Effect | None:
+        """Keys that act on a schedule, from the list or from its details."""
+        if key == "R":
+            note = " (one is already going)" if job.last_state in ACTIVE_STATES else ""
+            self._ask(f"Start a run of {job.name} now{note}?", RunJob(job.name), "Not started")
+        elif key == "p":
+            return SetPaused(job.name, not job.paused)
+        return None
+
+    def _schedule_key(self, key: str) -> Effect | None:
+        jobs, job = self.schedules, self.selected_job
+        if key in ("j", "down"):
+            self.sched = min(self.sched + 1, len(jobs) - 1)
+        elif key in ("k", "up"):
+            self.sched = max(0, self.sched - 1)
+        elif key == "g":
+            self.sched = 0
+        elif key == "G":
+            self.sched = max(0, len(jobs) - 1)
+        elif key == "esc":
+            self.focus = "cards"
+        elif job is None:
+            self.focus = "cards"
+            self.message = "No schedules"
+        elif key == "enter":
+            return OpenSchedule(job.name)
+        elif key == "v":
+            return OpenRuns(job.name)
+        elif key in ("R", "p"):
+            return self._run_actions(job, key)
+        elif key == "e":
+            self.mode, self.input, self.change_job = Mode.CHANGE, "", job.name
+        elif key == "o":
+            if job.last_run_id:
+                return OpenLog(job.last_run_id)
+            self.message = f"{job.name} has not run yet"
+        elif key == "c":
+            if job.last_state == "running" and job.last_run_id:
+                question = f"Cancel run {job.last_run_id} of {job.name}?"
+                self._ask(question, CancelRun(job.last_run_id), "Not cancelled")
+            elif job.last_state == "queued":
+                self.message = (
+                    f"{job.name}'s run has not started yet; agentcron cancels only running runs"
+                )
+            else:
+                self.message = f"{job.name} has no run going on"
+        return None
+
+    def _normal(self, key: str) -> Effect | None:
+        self.message = ""
+        if key == "P":
+            self.cycle_project()
+            return None
+        if key == "a":
+            return OpenChat()
+        if key in ("tab", "s"):
+            if self.focus == "schedules":
+                self.focus = "cards"
+            elif self.schedules:
+                self.focus = "schedules"
+            else:
+                self.message = "No schedules to choose from"
+            return None
+        if self.focus == "schedules":
+            if key not in ("q", "?", "r", "/", "n", "h", "l", "left", "right"):
+                return self._schedule_key(key)
+            if key not in ("q", "?", "r"):
+                self.focus = "cards"
+        task = self.selected
+        if key in ("h", "left"):
+            self.col = max(0, self.col - 1)
+        elif key in ("l", "right"):
+            self.col = min(COLUMNS - 1, self.col + 1)
+        elif key in ("j", "down"):
+            self.rows[self.col] = min(self.rows[self.col] + 1, len(self.column(self.col)) - 1)
+            self._clamp()
+        elif key in ("k", "up"):
+            self.rows[self.col] = max(0, self.rows[self.col] - 1)
+        elif key == "g":
+            self.rows[self.col] = 0
+        elif key == "G":
+            self.rows[self.col] = max(0, len(self.column(self.col)) - 1)
+        elif key in ("H", "L"):
+            if task is None:
+                self.message = "No card selected"
+                return None
+            target = self.col + (-1 if key == "H" else 1)
+            if not 0 <= target < COLUMNS:
+                self.message = f"Already in {STATUS_LABELS[STATUSES[self.col]]}"
+                return None
+            reachable = self.jobs is not None and not (self.jobs.error and not self.jobs.jobs)
+            if STATUSES[target] == "todo" and task.project and task.agent != "working":
+                if reachable:
+                    return self._start(task, ask=False)  # To do is Claude's queue
+                pass  # without agentcron it is only a move
+            return Move(task.id, STATUSES[target])
+        elif key == "enter":
+            if task is None:
+                self.message = "No card selected"
+                return None
+            return OpenDetail(task.id)
+        elif key == "o":
+            if task is None:
+                self.message = "No card selected"
+            elif not task.run_id:
+                self.message = f"#{task.id} was not reported by an agentcron run"
+            else:
+                return OpenLog(task.run_id)
+        elif key == "n":
+            self.mode, self.input = Mode.NEW, ""
+        elif key in ("c", "S", "d", "x"):
+            if task is None:
+                self.message = "No card selected"
+            else:
+                return self._card_action(task, key)
+        elif key == "/":
+            self.mode, self.input = Mode.FILTER, self.filter
+        elif key == "?":
+            self.open_pager("Keys", help_sections())
+        elif key == "q":
+            return Quit()
+        elif key == "esc":
+            if self.filter:
+                self.filter = ""
+                self._clamp()
+                self.message = "Filter cleared"
+        elif key == "r":
+            return Refresh()
+        elif key == "v":
+            return OpenRuns("")
+        return None
+
+    def _edit(self, key: str, limit: int = MAX_TITLE) -> None:
+        if key == "backspace":
+            self.input = self.input[:-1]
+        elif len(key) == 1 and key.isprintable() and len(self.input) < limit:
+            self.input += key
+
+    def _change_key(self, key: str) -> Effect | None:
+        if key == "enter":
+            self._back()
+            text = self.input.strip()
+            if text:
+                return ProposeChange(self.change_job, text)
+            self.message = "Nothing asked: nothing changed"
+        elif key == "esc":
+            self._back()
+            self.message = "Cancelled"
+        else:
+            self._edit(key, MAX_COMMENT)
+        return None
+
+    def _comment_key(self, key: str) -> Effect | None:
+        if key == "enter":
+            self._back()
+            text = self.input.strip()
+            if text:
+                return AddComment(self.comment_on, text)
+            self.message = "Empty comment: nothing added"
+        elif key == "esc":
+            self._back()
+            self.message = "Cancelled"
+        else:
+            self._edit(key, MAX_COMMENT)
+        return None
+
+    def _filter_key(self, key: str) -> Effect | None:
+        keep = self.selected.id if self.selected else None
+        if key == "enter":
+            self.mode = Mode.NORMAL
+        elif key == "esc":
+            self.mode, self.filter = Mode.NORMAL, ""
+        else:
+            self._edit(key)
+            self.filter = self.input
+        self._clamp()
+        if keep is not None:
+            self.select(keep)
+        return None
+
+    def _new_key(self, key: str) -> Effect | None:
+        if key == "enter":
+            self.mode = Mode.NORMAL
+            title = self.input.strip()
+            if title:
+                return Create(title)
+            self.message = "Empty title: nothing added"
+        elif key == "esc":
+            self.mode, self.message = Mode.NORMAL, "Cancelled"
+        else:
+            self._edit(key)
+        return None
+
+    def _confirm_key(self, key: str) -> Effect | None:
+        confirm, self.confirm = self.confirm, None
+        self._back()
+        if confirm is None:
+            return None
+        if key in ("y", "Y"):
+            return confirm.effect
+        self.message = confirm.refused
+        return None
+
+    def _pager_key(self, key: str) -> Effect | None:
+        pager = self.pager
+        if pager is None:
+            self.mode = Mode.NORMAL
+            return None
+        page = self.pager_height()
+        if key in ("j", "down", "enter"):
+            self._scroll(1)
+        elif key in ("k", "up"):
+            self._scroll(-1)
+        elif key == "g":
+            self._scroll(0, to=0)
+        elif key == "G":
+            self._scroll(0, to=len(self.pager_lines()))
+        elif key in (" ", "f", "pagedown"):
+            self._scroll(page)
+        elif key in ("b", "pageup"):
+            self._scroll(-page)
+        elif key == "o":
+            if pager.run_id:
+                return OpenLog(pager.run_id)
+            self.message = "No run linked here"
+        elif pager.proposal and key in ("y", "Y"):
+            return ApplyChange(pager.job)
+        elif pager.proposal and key in ("n", "N"):
+            self.pagers.pop()
+            self._back()
+            self.message = "Discarded: nothing was changed"
+        elif key == "e" and pager.job and not pager.proposal:
+            self.mode, self.input, self.change_job = Mode.CHANGE, "", pager.job
+        elif key in ("c", "S", "d", "x") and pager.task_id:
+            card = self.task(pager.task_id)
+            if card is None:
+                self.message = "That card is gone"
+                return None
+            if key == "x":  # the details of a deleted card would be left behind
+                self.pagers.pop()
+                self._back()
+            return self._card_action(card, key)
+        elif key in ("R", "p") and pager.job:
+            job = self.jobs.get(pager.job) if self.jobs else None
+            if job is None:
+                self.message = f"{pager.job} is not in the schedule list"
+                return None
+            return self._run_actions(job, key)
+        elif key in ("q", "esc", "h", "left"):
+            self.pagers.pop()
+            self._back()
+        return None
+
+    def _runs_key(self, key: str) -> Effect | None:
+        history = self.history
+        if history is None:
+            self.mode = Mode.NORMAL
+            return None
+        self.message = ""
+        last = len(history.runs) - 1
+        page = self.history_height()
+        if key in ("j", "down"):
+            history.row = min(history.row + 1, last)
+        elif key in ("k", "up"):
+            history.row = max(0, history.row - 1)
+        elif key == "g":
+            history.row = 0
+        elif key == "G":
+            history.row = max(0, last)
+        elif key in (" ", "f", "pagedown"):
+            history.row = max(0, min(history.row + page, last))
+        elif key in ("b", "pageup"):
+            history.row = max(0, history.row - page)
+        elif key in ("enter", "o", "l", "right"):
+            if history.selected is None:
+                self.message = "No run selected"
+                return None
+            return OpenLog(history.selected.id)
+        elif key == "r":
+            return OpenRuns(history.job)
+        elif key in ("q", "esc", "h", "left", "v"):
+            self.history, self.mode = None, Mode.NORMAL
+        return None
