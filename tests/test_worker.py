@@ -49,9 +49,9 @@ def test_allowed_tools() -> None:
 def test_draft_takes_only_shared_permissions(tmp_path: Path) -> None:
     env = jobs(tmp_path)
     proposal = draft_worker("shop", ["shop-pulse", "shop-seo"], env)
-    assert proposal.error == "" and proposal.job == "shop-cards" and proposal.runner
+    assert proposal.error == "" and proposal.job == "shop-tickets" and proposal.runner
     (change,) = proposal.changes
-    assert change.path == tmp_path / "cfg" / "jobs" / "shop-cards.toml" and change.old == ""
+    assert change.path == tmp_path / "cfg" / "jobs" / "shop-tickets.toml" and change.old == ""
     text = change.new
     assert 'schedule = "0 0 31 2 *"' in text  # never fires; and never paused
     assert 'repo = "/src/shop"' in text and "memory = false" in text
@@ -69,7 +69,7 @@ def test_draft_refuses_odd_projects(tmp_path: Path) -> None:
     env = jobs(tmp_path)
     assert draft_worker("", [], env).error == "a worker needs a project"
     assert "do not share one repo" in draft_worker("shop", [], env).error
-    (tmp_path / "cfg" / "jobs" / "shop-cards.toml").write_text("x")
+    (tmp_path / "cfg" / "jobs" / "shop-tickets.toml").write_text("x")
     assert "already exists" in draft_worker("shop", ["shop-pulse"], env).error
 
 
@@ -77,17 +77,17 @@ def test_repair_gives_a_paused_runner_a_never_firing_schedule(tmp_path: Path) ->
     from wttr.worker import repair_runner
 
     env = jobs(tmp_path)
-    path = tmp_path / "cfg" / "jobs" / "shop-cards.toml"
+    path = tmp_path / "cfg" / "jobs" / "shop-tickets.toml"
     path.write_text(
         "# Created paused on purpose: it never fires on its own; S starts it.\n"
         'schedule = "0 9 1 1 *"\nrunner = "claude"\n'
     )
-    proposal = repair_runner("shop-cards", True, env)
+    proposal = repair_runner("shop-tickets", True, env)
     assert proposal.error == "" and proposal.runner
     (change,) = proposal.changes
     assert 'schedule = "0 0 31 2 *"' in change.new and "Do not pause it" in change.new
     assert 'runner = "claude"' in change.new and "0 9 1 1" in path.read_text()  # draft only
     path.write_text(change.new)
-    assert repair_runner("shop-cards", False, env).error == "shop-cards looks fine already"
-    assert repair_runner("shop-cards", True, env).changes == []  # only needs resuming
-    assert "cannot read" in repair_runner("nope-cards", True, env).error
+    assert repair_runner("shop-tickets", False, env).error == "shop-tickets looks fine already"
+    assert repair_runner("shop-tickets", True, env).changes == []  # only needs resuming
+    assert "cannot read" in repair_runner("nope-tickets", True, env).error

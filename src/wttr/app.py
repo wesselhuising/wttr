@@ -57,7 +57,7 @@ from .board import (
     Refresh,
     RunJob,
     SetPaused,
-    StartCard,
+    StartTicket,
     worker_job,
 )
 from .chat import project_dirs
@@ -74,7 +74,7 @@ from .storage import AGENT_LABELS, OWNER, STATUS_LABELS, Comment, Sighting, Stor
 from .transcript import transcript
 from .worker import draft_worker, repair_runner
 
-RELOAD_EVERY = 5.0  # seconds: pick up cards that runs add while the board is open
+RELOAD_EVERY = 5.0  # seconds: pick up tickets that runs add while the board is open
 JOBS_EVERY = 60.0
 JOBS_EVERY_ACTIVE = 5.0  # while a run is queued or going on
 KICK_AGAIN = 120  # seconds before a queue is started again
@@ -125,7 +125,7 @@ def detail_page(
     now: dt.datetime,
     comments: list[Comment] | None = None,
 ) -> list[Section]:
-    card = [
+    ticket = [
         [(task.title, "title")],
         [],
         kv("Status", STATUS_LABELS[task.status], "accent"),
@@ -137,22 +137,22 @@ def detail_page(
         when = parse_time(job.next_fire)
         nxt = "paused" if job.paused else (relative(when, now) if when else "-")
         last = f"last {job.last_state}" if job.last_state else "not run yet"
-        card.append(kv("", f"{last}, next {nxt}", "dim"))
-    card += [
+        ticket.append(kv("", f"{last}, next {nxt}", "dim"))
+    ticket += [
         kv("Seen", f"{task.seen} time{'s' if task.seen != 1 else ''}"),
         kv("Created", _local(task.created_at)),
         kv("Updated", _local(task.updated_at)),
     ]
     if task.run_id:
-        card.append(kv("Last run", task.run_id, "normal", ("   o opens its log", "dim")))
+        ticket.append(kv("Last run", task.run_id, "normal", ("   o opens its log", "dim")))
     else:
-        card.append(kv("Last run", "-", "dim"))
+        ticket.append(kv("Last run", "-", "dim"))
     sections = [
-        Section(f"Card #{task.id}", card),
+        Section(f"Ticket #{task.id}", ticket),
         Section("Details", text_lines(task.body) or [[("No details", "dim")]]),
     ]
     talk = conversation(comments or [])
-    hint = "c adds a comment · S starts Claude on this card"
+    hint = "c adds a comment · S starts Claude on this ticket"
     if task.agent == "waiting":
         hint = "Claude needs your answer: c to reply, then S to hand it back"
     sections.append(
@@ -204,7 +204,7 @@ RUN_COLUMNS: Line = [
 ]
 
 
-def schedule_page(detail: JobDetail, open_cards: int, now: dt.datetime) -> list[Section]:
+def schedule_page(detail: JobDetail, open_tickets: int, now: dt.datetime) -> list[Section]:
     words = describe_cron(detail.schedule)
     zone = detail.timezone or "local time"
     settings = [
@@ -222,7 +222,7 @@ def schedule_page(detail: JobDetail, open_cards: int, now: dt.datetime) -> list[
         kv("Folder", detail.repo or "- (a scratch folder per run)"),
         kv("Timeout", detail.timeout or "-"),
         kv("Catch-up", detail.catchup or "-", "normal", ("  (after the Mac was asleep)", "dim")),
-        kv("Cards", f"{open_cards} open on the board"),
+        kv("Tickets", f"{open_tickets} open on the board"),
     ]
     fires: list[Line] = []
     for value in detail.next:
@@ -433,7 +433,7 @@ class Controller:
         self._jobs = self._executor.submit(self.client.list_jobs)
 
     def tick(self) -> None:
-        """Call regularly: reload cards and schedules when they are due, collect results."""
+        """Call regularly: reload tickets and schedules when they are due, collect results."""
         now = self._clock()
         if now - self._reloaded >= RELOAD_EVERY:
             self.reload()
@@ -480,9 +480,9 @@ class Controller:
         return JOBS_EVERY_ACTIVE if active or queued else JOBS_EVERY
 
     def _continue_queues(self) -> None:
-        """Start a project's card runner again while its To do still has queued cards.
+        """Start a project's ticket runner again while its To do still has queued tickets.
 
-        Covers cards queued as a run was ending. Not after a failed run (it would only fail
+        Covers tickets queued as a run was ending. Not after a failed run (it would only fail
         again); not within KICK_AGAIN of the last start (the service needs a moment).
         """
         jobs = self.board.jobs
@@ -490,7 +490,7 @@ class Controller:
             return
         now = self._clock()
         for project in sorted(self.store.queued_projects()):
-            runner = jobs.get(worker_job(project))
+            runner = jobs.get(worker_job(project, jobs))
             if runner is None or runner.paused or runner.last_state in ACTIVE_STATES:
                 continue
             if runner.last_state not in ("", "succeeded"):
@@ -498,7 +498,7 @@ class Controller:
             if now - self._kicked.get(runner.name, -KICK_AGAIN) < KICK_AGAIN:
                 continue
             self._kicked[runner.name] = now
-            self.board.message = f"Cards still queued in {project}: starting {runner.name} again…"
+            self.board.message = f"Tickets still queued in {project}: starting {runner.name} again…"
             self._submit(functools.partial(self.client.run_now, runner.name), self._action_done)
 
     def _submit(self, call: Callable[[], Any], done: Callable[[Any], None]) -> None:
@@ -591,7 +591,7 @@ class Controller:
         )
         title = f"Proposed change · {proposal.job}"
         if proposal.runner:
-            title = f"Card runner · {proposal.job}"
+            title = f"Ticket runner · {proposal.job}"
         self.board.open_pager(title, proposal_page(proposal), job=proposal.job, proposal=True)
 
     def _apply(self, proposal: Proposal) -> tuple[Proposal, str]:
@@ -601,7 +601,7 @@ class Controller:
         message = apply_proposal(proposal, check)
         if proposal.runner and (message.startswith("Changed") or not proposal.changes):
             resumed = self.client.set_paused(proposal.job, False)
-            what = "you ask wttr" if proposal.job == ASK_JOB else "you start a card"
+            what = "you ask wttr" if proposal.job == ASK_JOB else "you start a ticket"
             message = (
                 f"Set up {proposal.job}: it runs only when {what}"
                 if not resumed.error
@@ -631,7 +631,7 @@ class Controller:
                     self.open_conversation()
                     self._kick_ask()
                 if proposal.then_start and message.startswith("Set up"):
-                    self.apply(StartCard(proposal.then_start, proposal.job))
+                    self.apply(StartTicket(proposal.then_start, proposal.job))
                 return
             self.apply(OpenSchedule(proposal.job))
         board.message = message
@@ -646,8 +646,8 @@ class Controller:
             return
         if self.board.message.startswith("Loading"):
             self.board.message = ""
-        cards = sum(1 for t in self.board.tasks if t.job == detail.name and t.status != "done")
-        page = schedule_page(detail, cards, self._now())
+        tickets = sum(1 for t in self.board.tasks if t.job == detail.name and t.status != "done")
+        page = schedule_page(detail, tickets, self._now())
         self.board.open_pager(detail.name, page, run_id=detail.last_run_id, job=detail.name)
 
     def poll(self) -> None:
@@ -709,10 +709,10 @@ class Controller:
             found = self.store.get(effect.task_id)
             if found is None:
                 self.reload()
-                board.message = "That card is gone"
+                board.message = "That ticket is gone"
                 return
             board.open_pager(
-                f"Card #{found.id}", self._detail(found), run_id=found.run_id, task_id=found.id
+                f"Ticket #{found.id}", self._detail(found), run_id=found.run_id, task_id=found.id
             )
         elif isinstance(effect, OpenLog):
             board.message = f"Loading log for {effect.run_id}…"
@@ -737,7 +737,7 @@ class Controller:
             board.message = f"Commented on #{task.id}"
             if task.agent == "waiting":
                 board.message += " · press S to hand it back to Claude"
-        elif isinstance(effect, StartCard):
+        elif isinstance(effect, StartTicket):
             task = self.store.start(effect.task_id)
             self.reload(select_id=task.id)
             self._refresh_detail(task)
@@ -755,7 +755,9 @@ class Controller:
             self._submit(lambda: self._editor(job, request), self._proposal_done)
         elif isinstance(effect, DraftWorker):
             names = [job.name for job in board.all_jobs if job.project == effect.project]
-            existing = board.jobs.get(worker_job(effect.project)) if board.jobs else None
+            existing = (
+                board.jobs.get(worker_job(effect.project, board.jobs)) if board.jobs else None
+            )
             if existing is not None:
                 draft = self._repairer(existing.name, existing.paused)
             else:
@@ -764,9 +766,9 @@ class Controller:
             self._proposal_done(draft)
             if self._proposal is not None:
                 board.message = (
-                    f"{existing.name} needs a fix first: y fixes it and starts the card"
+                    f"{existing.name} needs a fix first: y fixes it and starts the ticket"
                     if existing is not None
-                    else f"First card in {effect.project}: y sets up its runner and starts it"
+                    else f"First ticket in {effect.project}: y sets up its runner and starts it"
                 )
         elif isinstance(effect, ApplyChange):
             proposal = self._proposal

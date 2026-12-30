@@ -1,4 +1,4 @@
-"""Make docs/board.png: the board as render() draws it, from demo cards and schedules.
+"""Make docs/board.png: the board as render() draws it, from demo tickets and schedules.
 
     uv run python docs/screenshot.py && rsvg-convert -z 2 docs/board.svg -o docs/board.png
 
@@ -42,7 +42,7 @@ def ahead(minutes: int) -> str:
     return (NOW + dt.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def card(id: int, title: str, status: str, project: str, job: str, agent: str = "",
+def ticket(id: int, title: str, status: str, project: str, job: str, agent: str = "",
          seen: int = 1) -> Task:  # fmt: skip
     return Task(id, title, "", status, project, job, "r_1" if job else "", seen,
                 ago(600), ago(60 - id), agent)  # fmt: skip
@@ -52,14 +52,14 @@ def board() -> Board:
     b = Board()
     b.set_size(WIDTH, HEIGHT)
     b.set_tasks([
-        card(12, "Soft 404 on /pricing/old", "inbox", "shop", "shop-seo-scan", seen=3),
-        card(11, "Product images have no alt text", "inbox", "shop", "shop-seo-scan"),
-        card(9, "Checkout test flaky on CI", "inbox", "blog", "blog-pulse", "waiting"),
-        card(8, "Fix duplicate H1s on category pages", "todo", "shop", "shop-seo-scan",
+        ticket(12, "Soft 404 on /pricing/old", "inbox", "shop", "shop-seo-scan", seen=3),
+        ticket(11, "Product images have no alt text", "inbox", "shop", "shop-seo-scan"),
+        ticket(9, "Checkout test flaky on CI", "inbox", "blog", "blog-pulse", "waiting"),
+        ticket(8, "Fix duplicate H1s on category pages", "todo", "shop", "shop-seo-scan",
              "queued"),
-        card(7, "Compress hero images", "doing", "shop", "shop-findability", "working"),
-        card(5, "Add sitemap for /guides", "done", "shop", "shop-findability"),
-        card(4, "Weekly revenue note", "done", "blog", "blog-pulse"),
+        ticket(7, "Compress hero images", "doing", "shop", "shop-findability", "working"),
+        ticket(5, "Add sitemap for /guides", "done", "shop", "shop-findability"),
+        ticket(4, "Weekly revenue note", "done", "blog", "blog-pulse"),
     ])  # fmt: skip
     b.set_jobs(JobsResult(
         (
@@ -67,12 +67,12 @@ def board() -> Board:
                 last_state="running", last_run_id="r_9"),
             Job("shop-findability", "23 9 * * 1", "/src/shop", ahead(60 * 24 * 6 + 10),
                 last_state="succeeded"),
-            Job("shop-cards", "0 0 31 2 *", "/src/shop", last_state="running", last_run_id="r_8"),
+            Job("shop-tickets", "0 0 31 2 *", "/src/shop", last_state="running", last_run_id="r_8"),
             Job("blog-pulse", "23 9 * * *", "/src/blog", ahead(46), last_state="failed"),
         ),
         running=(
             Run("r_9", job="shop-seo-scan", state="running", started_at=ago(3)),
-            Run("r_8", job="shop-cards", state="running", started_at=ago(11)),
+            Run("r_8", job="shop-tickets", state="running", started_at=ago(11)),
         ),
     ))  # fmt: skip
     return b

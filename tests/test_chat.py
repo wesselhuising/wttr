@@ -18,25 +18,25 @@ def jobs(tmp_path: Path) -> JobsResult:
     return JobsResult(
         (
             Job("shop-ci", "0 9 * * *", str(shop), next_fire="2026-12-30T09:00:00Z"),
-            Job("shop-cards", NEVER, str(shop)),
+            Job("shop-tickets", NEVER, str(shop)),
             Job("gone-x", "0 1 * * *", str(tmp_path / "gone"), paused=True),
         ),
         running=(Run("r_9", job="shop-ci", state="running"),),
     )
 
 
-def test_context_has_projects_schedules_runs_and_open_cards(tmp_path: Path) -> None:
-    cards = [
+def test_context_has_projects_schedules_runs_and_open_tickets(tmp_path: Path) -> None:
+    tickets = [
         task(1, "fix \x1b[31mthe\x1b[0m login", project="shop"),
         task(2, "finished", "done", project="shop"),
         task(3, "queued", "todo"),
     ]
-    text = context(cards, jobs(tmp_path), project="shop", now="2026-12-29 15:00 UTC")
+    text = context(tickets, jobs(tmp_path), project="shop", now="2026-12-29 15:00 UTC")
     assert "looking at project shop" in text
     assert f"- shop: {tmp_path / 'shop'} (has wttr.json)" in text
     assert "gone:" not in text  # its folder does not exist
     assert "- shop-ci: cron 0 9 * * *, next 2026-12-30T09:00:00Z" in text
-    assert "- shop-cards: card runner" in text
+    assert "- shop-tickets: ticket runner" in text
     assert "- gone-x: cron 0 1 * * *, paused" in text
     assert "- shop-ci (run r_9)" in text
     assert "#1 [inbox] shop: fix the login" in text and "\x1b" not in text
@@ -50,8 +50,8 @@ def test_context_without_agentcron() -> None:
     assert "agentcron is not answering (agentcron not found)" in text
 
 
-def test_context_caps_the_card_list() -> None:
-    text = context([task(i, f"card {i}") for i in range(1, 70)], None)
+def test_context_caps_the_ticket_list() -> None:
+    text = context([task(i, f"ticket {i}") for i in range(1, 70)], None)
     assert "#60 " in text and "#61 " not in text and "9 more" in text
 
 

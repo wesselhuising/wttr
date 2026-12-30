@@ -49,7 +49,7 @@ def project(tmp_path: Path, name: str, manifest: bool = True) -> str:
     return str(folder)
 
 
-def test_job_may_look_and_handle_cards_but_not_write_jobs(tmp_path: Path) -> None:
+def test_job_may_look_and_handle_tickets_but_not_write_jobs(tmp_path: Path) -> None:
     shop, blog = project(tmp_path, "shop"), project(tmp_path, "blog", manifest=False)
     jobs = JobsResult((Job("shop-ci", repo=shop), Job("blog-x", repo=blog)))
     out = args(jobs, "/cfg/mcp.json", ["cogny"])
@@ -95,7 +95,7 @@ def test_next_text_has_board_history_and_question(store: Store) -> None:
     store.claim_question("r_1")
     store.answer_question(old.id, "yes")
     new = store.ask("second?")
-    text = next_text([task(1, "a card")], None, store.questions(), new, "now")
+    text = next_text([task(1, "a ticket")], None, store.questions(), new, "now")
     assert "# The board now" in text and "#1 [inbox]" in text
     assert "Owner: first?\nYou: yes" in text
     assert text.rstrip().endswith("## The question\nsecond?")

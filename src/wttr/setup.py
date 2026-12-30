@@ -285,8 +285,8 @@ def draft(repo: Path) -> dict[str, Any]:
 SETUP_PROMPT = """Set up this repository's scheduled agent work on wttr.
 
 {file} in this folder is a first draft I made from the repo: the project's skills (all
-switched off), setup steps for a fresh git worktree, the checks I found, and the "card
-runner" that works on board cards the owner moves to To do. The format:
+switched off), setup steps for a fresh git worktree, the checks I found, and the "ticket
+runner" that works on board tickets the owner moves to To do. The format:
 {format}
 Every job also gets, from the board itself: live output, the worktree setup steps, filing
 tasks with wttr add, read-only shell tools, and blocks on force-push, sudo,
@@ -300,7 +300,7 @@ Do this with the owner, one short question at a time:
    "allow" as permission rules, as narrow as works: Bash(./script.sh), Bash(npm run build),
    Bash(curl * https://example.com/*). Never Bash, Bash(*), sudo or agentcron.
 3. Check the setup steps and the runner's checks against how this repo is really built and
-   tested. Ask how far a card may go once it is in To do: open a PR (pr), merge it
+   tested. Ask how far a ticket may go once it is in To do: open a PR (pr), merge it
    when the checks pass (pr-merge), or push straight to main (push).
 4. Write {file}, then run: wttr import --check
    and fix anything it reports until it says the plan is fine.
@@ -378,7 +378,9 @@ def describe(result: Plan, out: TextIO) -> None:
         print(f"unchanged: {name}", file=out)
     for name in result.leftover:
         print(
-            f"switched off but still there: {name} (remove it with: agentcron rm {name})", file=out
+            f"no longer in the manifest but still there: {name} "
+            f"(remove it with: agentcron rm {name})",
+            file=out,
         )
 
 

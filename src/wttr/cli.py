@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="ask wttr: an agent session that knows the board (a in the board)",
         description="Open the installed agent CLI (claude, codex, opencode or gemini) in an "
         "interactive session that starts with the projects, schedules, running runs and open "
-        "cards. Ask anything, or change schedules, permissions and cards with it; it asks "
+        "tickets. Ask anything, or change schedules, permissions and tickets with it; it asks "
         "before each change, as the CLI always does.",
     )
     chat.add_argument("--harness", choices=["claude", "codex", "opencode", "gemini"])
@@ -260,7 +260,7 @@ def cmd_comment(args: argparse.Namespace, store: Store) -> int:
 
 def cmd_start(args: argparse.Namespace, store: Store) -> int:
     task = store.start(args.id)
-    worker = f"{task.project}-cards" if task.project else "<project>-cards"
+    worker = f"{task.project}-tickets" if task.project else "<project>-tickets"
     _say(f"Queued #{task.id} in To do. Start the worker: agentcron run {worker}")
     return 0
 

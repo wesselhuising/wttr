@@ -68,9 +68,9 @@ def test_draft_finds_skills_checks_and_setup(tmp_path: Path) -> None:
 def test_specs_add_the_standard_parts(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     project, jobs, off = specs(manifest(repo), repo)
-    assert project == "shop" and off == ["shop-seo"]
+    assert project == "shop" and off == ["shop-seo", "shop-cards"]  # the runner's old name
     pulse, runner = jobs
-    assert pulse.name == "shop-pulse" and runner.name == "shop-cards"
+    assert pulse.name == "shop-pulse" and runner.name == "shop-tickets"
     assert pulse.args[:3] == ["--output-format", "stream-json", "--verbose"]  # always live
     allowed = [pulse.args[i + 1] for i, a in enumerate(pulse.args) if a == "--allowedTools"]
     blocked = [pulse.args[i + 1] for i, a in enumerate(pulse.args) if a == "--disallowedTools"]
@@ -98,7 +98,7 @@ def test_specs_add_the_standard_parts(tmp_path: Path) -> None:
         ({"runner": {"ship": "yolo"}}, "runner.ship"),
         ({"schedules": {"x": {"cron": "daily"}}}, "five-field"),
         ({"schedules": {"x": {"cron": "* * * * *", "timeout": "forever"}}}, "duration"),
-        ({"schedules": {"cards": {"cron": "* * * * *"}}}, "names are"),
+        ({"schedules": {"tickets": {"cron": "* * * * *"}}}, "names are"),
     ],
 )
 def test_specs_refuse(tmp_path: Path, change: dict[str, Any], message: str) -> None:
@@ -116,7 +116,7 @@ def test_plan_compares_with_the_job_files(tmp_path: Path) -> None:
     first = plan(repo, jobs, drafter(cast(Client, fake)))
     assert first.errors == [] and [c.path.name for c in first.changes] == [
         "shop-pulse.toml",
-        "shop-cards.toml",
+        "shop-tickets.toml",
     ]
     assert fake.drafts[1]["schedule"] == "0 9 1 1 *"  # add --dry-run refuses never-firing ones
     assert 'schedule = "0 0 31 2 *"' in first.changes[1].new  # ...so it is swapped back in
@@ -124,7 +124,7 @@ def test_plan_compares_with_the_job_files(tmp_path: Path) -> None:
         change.path.write_text(change.new)
     (jobs / "shop-seo.toml").write_text("# Made by `wttr import` from x\n")
     again = plan(repo, jobs, drafter(cast(Client, fake)))
-    assert again.changes == [] and again.unchanged == ["shop-pulse", "shop-cards"]
+    assert again.changes == [] and again.unchanged == ["shop-pulse", "shop-tickets"]
     assert again.leftover == ["shop-seo"]  # switched off, still there: the owner removes it
     assert plan(tmp_path, jobs, drafter(cast(Client, fake))).errors[0].startswith("no wttr.json")
 
@@ -331,7 +331,7 @@ def test_every_run_starts_from_the_newest_base_branch(tmp_path: Path) -> None:
         "runner": {"ship": "push"},
     }
     _, jobs, _ = specs(data, tmp_path, base="trunk")
-    pulse, cards = jobs
+    pulse, tickets = jobs
     steps = pulse.prompt.split("run these, one per command:\n", 1)[1].splitlines()[:3]
     assert [s.strip() for s in steps] == [
         "git fetch origin",
@@ -339,8 +339,8 @@ def test_every_run_starts_from_the_newest_base_branch(tmp_path: Path) -> None:
         f"ln -s {tmp_path}/.env .env",
     ]  # fetch is not repeated
     assert "Bash(git switch --detach origin/trunk)" in pulse.args
-    assert "git switch -c card-<id> origin/trunk" in cards.prompt
-    assert "git rebase origin/trunk" in cards.prompt and "origin/main" not in cards.prompt
+    assert "git switch -c ticket-<id> origin/trunk" in tickets.prompt
+    assert "git rebase origin/trunk" in tickets.prompt and "origin/main" not in tickets.prompt
     _, jobs, _ = specs({**data, "base": "release"}, tmp_path, base="trunk")
     assert "origin/release" in jobs[0].prompt
     with pytest.raises(ManifestError, match="not a branch name"):

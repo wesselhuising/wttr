@@ -153,8 +153,8 @@ def test_comment_start_next_workflow(
     code, out, _ = run(capsys, "comment", "1", "Use the build date")
     assert code == 0 and out == "Commented on #1\n"
     code, out, _ = run(capsys, "start", "1")
-    assert "Queued #1 in To do" in out and "agentcron run site-cards" in out
-    monkeypatch.setenv("AGENTCRON_JOB", "site-cards")
+    assert "Queued #1 in To do" in out and "agentcron run site-tickets" in out
+    monkeypatch.setenv("AGENTCRON_JOB", "site-tickets")
     monkeypatch.setenv("AGENTCRON_RUN_ID", "r_w")
     code, out, _ = run(capsys, "next", "--project", "other")
     assert out == "No queued tasks.\n"
@@ -166,7 +166,7 @@ def test_comment_start_next_workflow(
     assert out == "Commented on #1; moved to Inbox and marked 'needs you'\n"
     data = json.loads(run(capsys, "show", "1", "--json")[1])
     assert (data["status"], data["agent"]) == ("inbox", "waiting")
-    assert [c["author"] for c in data["comments"]] == ["you", "site-cards", "site-cards"]
+    assert [c["author"] for c in data["comments"]] == ["you", "site-tickets", "site-tickets"]
     run(capsys, "start", "1")
     data = json.loads(run(capsys, "next", "--project", "site", "--json")[1])
     assert data["id"] == 1 and data["status"] == "doing"

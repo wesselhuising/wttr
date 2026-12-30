@@ -42,7 +42,7 @@ def make(store: Store, client: Any = None, executor: Any = None, clock: Any = No
     )
 
 
-def test_loads_cards_and_schedules(store: Store) -> None:
+def test_loads_tickets_and_schedules(store: Store) -> None:
     c = make(store)
     assert [t.title for t in c.board.column(0)] == ["newer", "older"]
     c.request_jobs()
@@ -118,11 +118,11 @@ def test_enter_shows_detail_with_runs(store: Store) -> None:
     assert c.board.pager.run_id == "r_3"
 
 
-def test_enter_on_card_deleted_elsewhere(store: Store) -> None:
+def test_enter_on_ticket_deleted_elsewhere(store: Store) -> None:
     c = make(store)
     store.delete(2)
     c.handle("enter")
-    assert c.board.message == "That card is gone"
+    assert c.board.message == "That ticket is gone"
     assert c.board.mode is Mode.NORMAL
 
 
@@ -181,7 +181,7 @@ def test_r_reloads_everything(store: Store) -> None:
     assert c.board.message == "Reloaded"
 
 
-def test_tick_reloads_cards_and_jobs(store: Store) -> None:
+def test_tick_reloads_tickets_and_jobs(store: Store) -> None:
     clock, client = Clock(), FakeClient()
     c = make(store, client, clock=clock)
     store.add("arrived later")
@@ -331,9 +331,9 @@ def test_log_of_a_running_run_follows_live(store: Store) -> None:
     assert len(client.calls) == calls
 
 
-def test_new_card_gets_the_shown_project(store: Store) -> None:
+def test_new_ticket_gets_the_shown_project(store: Store) -> None:
     c = make(store)
-    c.handle("P")  # the store's cards are in "shop"
+    c.handle("P")  # the store's tickets are in "shop"
     assert c.board.project == "shop"
     for key in ["n", *"Fix it", "enter"]:
         c.handle(key)
@@ -342,7 +342,7 @@ def test_new_card_gets_the_shown_project(store: Store) -> None:
 
 
 def test_comment_and_start_from_the_board(store: Store) -> None:
-    jobs = JobsResult((Job("shop-cards", repo="/x/shop"),))
+    jobs = JobsResult((Job("shop-tickets", repo="/x/shop"),))
     client = FakeClient(jobs=jobs)
     c = make(store, client)
     c.request_jobs()
@@ -359,12 +359,12 @@ def test_comment_and_start_from_the_board(store: Store) -> None:
     c.poll()
     task = store.get(2)
     assert task is not None and (task.status, task.agent) == ("todo", "queued")
-    assert "run shop-cards" in client.calls
+    assert "run shop-tickets" in client.calls
     assert "queued" in "\n".join(c.board.pager.lines)
 
 
 def test_start_while_the_worker_runs_does_not_start_it_twice(store: Store) -> None:
-    jobs = JobsResult((Job("shop-cards", repo="/x/shop", last_state="running"),))
+    jobs = JobsResult((Job("shop-tickets", repo="/x/shop", last_state="running"),))
     client = FakeClient(jobs=jobs)
     c = make(store, client)
     c.request_jobs()
@@ -372,8 +372,8 @@ def test_start_while_the_worker_runs_does_not_start_it_twice(store: Store) -> No
     c.handle("S")
     c.handle("y")
     c.poll()
-    assert "run shop-cards" not in client.calls
-    assert c.board.message == "Queued #2: shop-cards is running and will take it"
+    assert "run shop-tickets" not in client.calls
+    assert c.board.message == "Queued #2: shop-tickets is running and will take it"
 
 
 def test_change_a_schedule_with_claude(store: Store, tmp_path: Path) -> None:
@@ -410,14 +410,14 @@ def test_change_a_schedule_with_claude(store: Store, tmp_path: Path) -> None:
     assert c.board.pager is not None and not c.board.pager.proposal  # fresh details
 
 
-def test_first_S_sets_up_the_runner_then_starts_the_card(store: Store, tmp_path: Path) -> None:
+def test_first_S_sets_up_the_runner_then_starts_the_ticket(store: Store, tmp_path: Path) -> None:
     from wttr.editing import FileChange, Proposal
 
-    target = tmp_path / "shop-cards.toml"
+    target = tmp_path / "shop-tickets.toml"
 
     def drafter(project: str, names: list[str]) -> Proposal:
         assert (project, names) == ("shop", ["shop-ci"])
-        proposal = Proposal("shop-cards", "set up", [FileChange(target, "", "x = 1\n")], "why")
+        proposal = Proposal("shop-tickets", "set up", [FileChange(target, "", "x = 1\n")], "why")
         proposal.runner = True
         return proposal
 
@@ -428,21 +428,21 @@ def test_first_S_sets_up_the_runner_then_starts_the_card(store: Store, tmp_path:
     )  # fmt: skip
     c.request_jobs()
     c.poll()
-    c.handle("S")  # on card #2, project shop: no runner yet
-    assert c.board.pager is not None and c.board.pager.title == "Card runner · shop-cards"
-    assert c.board.message == "First card in shop: y sets up its runner and starts it"
+    c.handle("S")  # on ticket #2, project shop: no runner yet
+    assert c.board.pager is not None and c.board.pager.title == "Ticket runner · shop-tickets"
+    assert c.board.message == "First ticket in shop: y sets up its runner and starts it"
     assert not target.exists()
     c.handle("y")
     c.poll()
     c.poll()
     assert target.read_text() == "x = 1\n"
-    assert client.calls.index("resume shop-cards") < client.calls.index("run shop-cards")
+    assert client.calls.index("resume shop-tickets") < client.calls.index("run shop-tickets")
     task = store.get(2)
     assert task is not None and (task.status, task.agent) == ("todo", "queued")
     assert c.board.pager is None  # back on the board
 
 
-def test_a_paused_runner_is_repaired_before_the_card_starts(store: Store, tmp_path: Path) -> None:
+def test_a_paused_runner_is_repaired_before_the_ticket_starts(store: Store, tmp_path: Path) -> None:
     from wttr.editing import Proposal
 
     repaired: list[tuple[str, bool]] = []
@@ -453,7 +453,7 @@ def test_a_paused_runner_is_repaired_before_the_card_starts(store: Store, tmp_pa
         proposal.runner = True
         return proposal
 
-    jobs = (Job("shop-ci", repo="/x/shop"), Job("shop-cards", repo="/x/shop", paused=True))
+    jobs = (Job("shop-ci", repo="/x/shop"), Job("shop-tickets", repo="/x/shop", paused=True))
     client = FakeClient(jobs=JobsResult(jobs))
     c = Controller(
         store, cast(Client, client), executor=InlineExecutor(), clock=Clock(), now=lambda: NOW,
@@ -462,34 +462,34 @@ def test_a_paused_runner_is_repaired_before_the_card_starts(store: Store, tmp_pa
     c.request_jobs()
     c.poll()
     c.handle("S")
-    assert repaired == [("shop-cards", True)]
-    assert c.board.message == "shop-cards needs a fix first: y fixes it and starts the card"
+    assert repaired == [("shop-tickets", True)]
+    assert c.board.message == "shop-tickets needs a fix first: y fixes it and starts the ticket"
     c.handle("y")
     c.poll()
     c.poll()
-    assert client.calls.index("resume shop-cards") < client.calls.index("run shop-cards")
+    assert client.calls.index("resume shop-tickets") < client.calls.index("run shop-tickets")
 
 
-def test_queued_cards_keep_the_runner_going(store: Store) -> None:
+def test_queued_tickets_keep_the_runner_going(store: Store) -> None:
     clock = Clock()
-    runner = Job("shop-cards", repo="/x/shop", last_state="succeeded")
+    runner = Job("shop-tickets", repo="/x/shop", last_state="succeeded")
     client = FakeClient(jobs=JobsResult((Job("shop-ci", repo="/x/shop"), runner)))
     c = Controller(
         store, cast(Client, client), executor=InlineExecutor(), clock=clock, now=lambda: NOW
     )
     c.request_jobs()
     c.poll()
-    assert "run shop-cards" not in client.calls  # nothing queued
+    assert "run shop-tickets" not in client.calls  # nothing queued
     store.start(2)  # queued as the last run was ending
     c.request_jobs(force=True)
     c.poll()
-    assert client.calls.count("run shop-cards") == 1
-    assert c.board.message == "Started shop-cards (r_new, queued)"
+    assert client.calls.count("run shop-tickets") == 1
+    assert c.board.message == "Started shop-tickets (r_new, queued)"
     c.request_jobs(force=True)
     c.poll()
-    assert client.calls.count("run shop-cards") == 1  # the service needs a moment
+    assert client.calls.count("run shop-tickets") == 1  # the service needs a moment
     clock.t += 121
     client.jobs = JobsResult((dataclasses.replace(runner, last_state="failed"),))
     c.request_jobs(force=True)
     c.poll()
-    assert client.calls.count("run shop-cards") == 1  # never loop on a failing runner
+    assert client.calls.count("run shop-tickets") == 1  # never loop on a failing runner

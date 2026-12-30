@@ -6,15 +6,15 @@ board.
 You build a project the way you already do: skills that work as workflows, a `CLAUDE.md`
 (or `AGENTS.md`) that says how the project works and how to test it, the permissions and MCP
 servers it needs. When it is ready for agents to run on their own, `wttr init` puts it on
-the board: the skills run on schedules, what they find lands as cards, and a card you move
+the board: the skills run on schedules, what they find lands as tickets, and a ticket you move
 to **To do** is your go-ahead for an agent to do the work, from branch to pull request to
 merge.
 
-![The wttr board: running runs, schedules and the four card columns](docs/board.png)
+![The wttr board: running runs, schedules and the four ticket columns](docs/board.png)
 
 wttr is an add-on to [agentcron](https://github.com/ContractorKeith/agentcron), which does
 the scheduling: each run gets a fresh git worktree, a timeout and a place in agentcron's run
-history. wttr adds the projects, the cards, the live view of every run, and the setup that
+history. wttr adds the projects, the tickets, the live view of every run, and the setup that
 writes agentcron's job files for you.
 
 Python 3.9+, standard library only. macOS and Linux.
@@ -22,13 +22,13 @@ Python 3.9+, standard library only. macOS and Linux.
 ## How it works
 
 - **Schedules** are your skills on a cron schedule. Each run starts from `origin/main` in its
-  own worktree, follows the skill, and files what needs you as a card in **Inbox**
+  own worktree, follows the skill, and files what needs you as a ticket in **Inbox**
   (`wttr add`). Filing the same thing again counts it (×3) instead of adding a copy.
-- **Cards** move through Inbox → To do → Doing → Done. Comment on a card with `c`; that is
+- **Tickets** move through Inbox → To do → Doing → Done. Comment on a ticket with `c`; that is
   how you give an agent feedback.
-- **To do is the agents' queue.** Moving a card there starts the project's *card runner*, a
-  job that works through To do one card at a time: a branch, the change, your checks, a
-  pull request, and (if you allow it) the merge. It hands each card back as **done**, or as
+- **To do is the agents' queue.** Moving a ticket there starts the project's *ticket runner*, a
+  job that works through To do one ticket at a time: a branch, the change, your checks, a
+  pull request, and (if you allow it) the merge. It hands each ticket back as **done**, or as
   **needs you** with a question, and you answer with a comment.
 - **Live output.** Every run streams what the agent says and does, so you can watch it work
   and see exactly which steps were refused.
@@ -73,7 +73,7 @@ wttr init
    finds the same skills.
 3. **It opens an interactive session** in the agent CLI you have (`--harness` picks one:
    claude, codex, opencode or gemini). The agent reads each skill and asks you which ones to
-   schedule and how often, what each may run, and how far a card in To do may go.
+   schedule and how often, what each may run, and how far a ticket in To do may go.
 4. **When you leave that session, it shows every job file it would create** and asks before
    writing any. agentcron has to accept each one, or that file is undone.
 
@@ -124,12 +124,12 @@ No agent at hand? `wttr init --no-agent` writes the draft; edit it and run `wttr
 
 | Field | Meaning |
 |---|---|
-| `setup` | Commands every run does first, in its fresh worktree, after wttr's own `git fetch origin` and `git switch --detach origin/<base>` (every run starts from the newest base branch: others push too, and a card can wait before it starts). `{repo}` is the repository's path, so the file works on any machine. |
-| `base` | The branch runs start from and cards merge into. Default: origin's default branch. |
+| `setup` | Commands every run does first, in its fresh worktree, after wttr's own `git fetch origin` and `git switch --detach origin/<base>` (every run starts from the newest base branch: others push too, and a ticket can wait before it starts). `{repo}` is the repository's path, so the file works on any machine. |
+| `base` | The branch runs start from and tickets merge into. Default: origin's default branch. |
 | `allow` / `deny` | Permission rules for every job of the project, in Claude Code's form: `Bash(npm *)`, `WebFetch(domain:example.com)`, `Skill(name)`. `deny` adds blocks. |
 | `agent` | Which CLI runs the jobs: `claude` (default), `codex` or `opencode`. Also per schedule and for the runner. |
 | `schedules.<name>` | A job called `<project>-<name>`: the `skill` it uses, a five-field `cron` line in local time, `enabled`, `timeout`, its own `allow`, and `notes` with extra instructions. |
-| `runner` | The card runner, `<project>-cards`. `ship` says how far a card goes: `pr` (open a pull request), `pr-merge` (merge it when the checks pass) or `push` (straight to main). `checks` are the commands that prove a change works. |
+| `runner` | The ticket runner, `<project>-tickets`. `ship` says how far a ticket goes: `pr` (open a pull request), `pr-merge` (merge it when the checks pass) or `push` (straight to main). `checks` are the commands that prove a change works. |
 
 Every MCP server you have installed (user-scoped, or for this project in `.mcp.json` or
 local scope) is available to every job; wttr collects the project's servers into a file
@@ -140,13 +140,13 @@ only you can read and passes it to the runs.
 | Key | |
 |---|---|
 | `a` | **ask wttr**: type a question; wttr's own job answers it live, without leaving the board (see below) |
-| `d` | close a card (to Done) |
-| `h/l`, `j/k` | column, card |
-| `H/L` | move a card; into To do starts an agent on it |
-| `enter` | the card: details, the conversation with the agent, who reported it |
-| `c` | comment on the card |
-| `S` | start an agent on the card (asks first) |
-| `n`, `x`, `/` | new card, delete (asks), filter |
+| `d` | close a ticket (to Done) |
+| `h/l`, `j/k` | column, ticket |
+| `H/L` | move a ticket; into To do starts an agent on it |
+| `enter` | the ticket: details, the conversation with the agent, who reported it |
+| `c` | comment on the ticket |
+| `S` | start an agent on the ticket (asks first) |
+| `n`, `x`, `/` | new ticket, delete (asks), filter |
 | `tab` | the schedules: `enter` details, `R` run now, `p` pause, `c` cancel a run, `o` last log |
 | `e` | on a schedule: say what to change; an agent edits copies of the job and its skill, you see the diff, `y` applies |
 | `v` | run history; `enter` opens a run's live log |
@@ -160,16 +160,16 @@ and the answer comes in live.
 
 - **Ask about anything wttr can see:** "why did last night's traffic-growth run fail?",
   "what is waiting on me?", "which schedules use Cogny?".
-- **Or ask for a change.** It handles cards itself (files, comments, closes, moves them),
-  and starts a card only when you say so. It changes schedules, prompts, permissions and
+- **Or ask for a change.** It handles tickets itself (files, comments, closes, moves them),
+  and starts a ticket only when you say so. It changes schedules, prompts, permissions and
   MCP by editing the project's `wttr.json`. It can't write agentcron jobs itself: the
   board shows the plan for the change, and you press `y` to import it.
-- **For a new feature,** it files a card with what to build, for the card runner.
+- **For a new feature,** it files a ticket with what to build, for the ticket runner.
 
 The answers come from `wttr-ask`, a job wttr makes for itself on first use. You see the
-file and press `y` to create it. Like a card runner, it never fires on its own: each
+file and press `y` to create it. Like a ticket runner, it never fires on its own: each
 question starts a run. That run can read the project folders, agentcron's schedules and
-logs, and the board. It can manage cards and edit `wttr.json` files. It can't run,
+logs, and the board. It can manage tickets and edit `wttr.json` files. It can't run,
 pause or change jobs, or push. `↑` in the question box reopens the conversation, and `o`
 opens the full log of the run that is answering. From a terminal, `wttr ask "question"`
 queues a question the same way.
@@ -186,7 +186,7 @@ wttr list [--json] [--status todo] [--project shop]
 wttr show 12
 wttr move 12 todo
 wttr comment 12 "Use the staging key" [--done | --ask]
-wttr next [--project shop]     # what a card runner calls: claim the oldest queued card
+wttr next [--project shop]     # what a ticket runner calls: claim the oldest queued ticket
 ```
 
 ## Agents
@@ -202,17 +202,17 @@ wttr next [--project shop]     # what a card runner calls: claim the oldest queu
 
 Every job wttr writes gets, whatever the manifest or an agent says:
 
-- live output, the worktree setup, and the instructions for filing cards;
+- live output, the worktree setup, and the instructions for filing tickets;
 - blocks on force-pushing, `sudo`, `agentcron` itself, and editing `~/.config` or
   `~/.claude`, so a run cannot change its own permissions or another job's;
 - for schedules, no pushing to `main` unless the manifest names such a push.
 
 The manifest cannot allow `Bash`, `Bash(*)`, `sudo` or `agentcron`. Agents in `init` and `e`
-only ever edit files you then see as a diff and approve. Card text and run output are
+only ever edit files you then see as a diff and approve. Ticket text and run output are
 treated as untrusted: they are cleaned before they are shown, and the prompts tell agents
 that quoted text is information, not orders. A runner that can run `npm` or `python` can run
 any code inside its worktree: the blocks are guardrails, and what keeps that safe is that
-only cards you move to To do are ever worked on.
+only tickets you move to To do are ever worked on.
 
 ## Settings
 
@@ -228,7 +228,7 @@ database upgrade the old file is copied next to it (`board.db.v1-<time>-<pid>.ba
 
 wttr is young. Claude Code jobs are what it is used with every day; Codex and OpenCode jobs
 are generated and accepted by agentcron but have not had real runs yet. Planned next:
-agents answering card comments in the thread, and a local API server so the board can live
+agents answering ticket comments in the thread, and a local API server so the board can live
 on an always-on machine and be used from anywhere (see `docs/api-server.md`).
 
 ## Develop
@@ -244,7 +244,7 @@ uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run m
 
 ```sh
 uv tool uninstall wttr          # or: pipx uninstall wttr
-rm -r ~/.local/share/wttr       # the cards
+rm -r ~/.local/share/wttr       # the tickets
 rm -r ~/.config/wttr            # collected MCP settings
 ```
 

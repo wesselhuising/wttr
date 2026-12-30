@@ -271,35 +271,35 @@ def test_comments_start_claim_and_hand_back(store: Store) -> None:
     assert (started.status, started.agent) == ("todo", "queued")
     store.start(b.id)
     assert store.claim(project="nope") is None
-    claimed = store.claim(project="site", job="site-cards", run_id="r_w")
+    claimed = store.claim(project="site", job="site-tickets", run_id="r_w")
     assert claimed is not None and claimed.id == a.id
     assert (claimed.status, claimed.agent, claimed.run_id) == ("doing", "working", "r_w")
-    assert store.comments(a.id)[-1].author == "site-cards"
+    assert store.comments(a.id)[-1].author == "site-tickets"
     assert store.claim(project="site") is None  # nothing else queued there
     with pytest.raises(StoreError, match="already being worked on"):
         store.start(a.id)
     asked = store.comment(
-        a.id, "Which route?", author="site-cards", status="inbox", agent="waiting"
+        a.id, "Which route?", author="site-tickets", status="inbox", agent="waiting"
     )
     assert (asked.status, asked.agent) == ("inbox", "waiting")
     assert store.start(a.id).agent == "queued"
     store.claim()
     done = store.comment(
-        a.id, "Done: switched routes", author="site-cards", status="done", agent=""
+        a.id, "Done: switched routes", author="site-tickets", status="done", agent=""
     )
     assert (done.status, done.agent) == ("done", "")
 
 
-def test_moving_by_hand_takes_the_card_from_the_worker(store: Store) -> None:
+def test_moving_by_hand_takes_the_ticket_from_the_worker(store: Store) -> None:
     task = store.start(store.add("x").task.id)
     assert store.move(task.id, "inbox").agent == ""
 
 
-def test_two_workers_never_claim_the_same_card(tmp_path: Path) -> None:
+def test_two_workers_never_claim_the_same_ticket(tmp_path: Path) -> None:
     path = tmp_path / "board.db"
     with Store(path) as s:
         for i in range(10):
-            s.start(s.add(f"card {i}", project="p").task.id)
+            s.start(s.add(f"ticket {i}", project="p").task.id)
     script = textwrap.dedent(
         f"""
         from wttr.storage import Store
@@ -315,4 +315,4 @@ def test_two_workers_never_claim_the_same_card(tmp_path: Path) -> None:
         for _ in range(4)
     ]
     ids = [int(i) for proc in procs for i in proc.communicate()[0].split()]
-    assert sorted(ids) == list(range(1, 11))  # each card exactly once
+    assert sorted(ids) == list(range(1, 11))  # each ticket exactly once
