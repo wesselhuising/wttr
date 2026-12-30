@@ -59,6 +59,17 @@ def _make(cls: type[T], data: Mapping[str, Any]) -> T:
     return cls(**kept)
 
 
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib repeats the Authorization header to wherever a redirect points; our APIs send none."""
+
+    def redirect_request(self, req: Any, fp: Any, *_: Any) -> None:
+        fp.close()
+        raise urllib.error.URLError("it answered with a redirect, which wttr does not follow")
+
+
+open_url = urllib.request.build_opener(NoRedirects()).open  # for every call that sends a token
+
+
 class Http:
     def __init__(self, base: str, token: str) -> None:
         self.base, self._token = base.rstrip("/"), token
@@ -70,7 +81,7 @@ class Http:
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 - http(s) only
+            with open_url(req, timeout=TIMEOUT) as resp:
                 return json.loads(resp.read() or b"null")
         except urllib.error.HTTPError as err:
             try:

@@ -25,6 +25,7 @@ from . import __version__
 from .agentcron import Client
 from .board import is_hidden
 from .paths import config_dir
+from .remote import open_url
 from .storage import Store
 
 EVERY = 15  # seconds between syncs
@@ -91,7 +92,7 @@ def post(url: str, token: str, body: Mapping[str, Any]) -> Any:
     )
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310
+    with open_url(req, timeout=TIMEOUT) as resp:
         return json.loads(resp.read() or b"null")
 
 
