@@ -368,3 +368,20 @@ def test_tickets_setting_steers_where_runs_file(tmp_path: Path) -> None:
     )  # inbox is the default
     with pytest.raises(ManifestError, match="one of inbox, decide, todo"):
         specs({**data, "tickets": "yolo"}, tmp_path)
+
+
+def test_every_run_may_read_the_board(tmp_path: Path) -> None:
+    data = {"project": "shop", "schedules": {"a": {"cron": "0 9 * * *"}}}
+    for job in specs(data, tmp_path)[1]:
+        assert {"Bash(wttr list)", "Bash(wttr show *)", "Bash(wttr --help)"} <= set(job.args)
+
+
+def test_schedules_are_told_the_exact_checks(tmp_path: Path) -> None:
+    data = {
+        "project": "shop",
+        "schedules": {"a": {"cron": "0 9 * * *"}},
+        "runner": {"checks": ["cd web && npm run test", "make lint"]},
+    }
+    prompt = specs(data, tmp_path)[1][0].prompt
+    assert "each run exactly like this:\n    cd web && npm run test\n    make lint" in prompt
+    assert "run it with python3" not in prompt

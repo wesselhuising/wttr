@@ -85,6 +85,11 @@ BLOCKED = [
     "Bash(sudo *)", "Bash(rm -rf /*)", "Bash(rm -rf ~*)", "Bash(agentcron *)",
     "Edit(~/.config/**)", "Write(~/.config/**)", "Edit(~/.claude/**)", "Write(~/.claude/**)",
 ]  # fmt: skip
+# Every run may read the board: to avoid filing a ticket twice, to see what the owner said.
+BOARD = [
+    "Bash(wttr list)", "Bash(wttr list *)", "Bash(wttr show *)", "Bash(wttr --help)",
+    "Bash(wttr * --help)",
+]  # fmt: skip
 NO_MAIN = ["Bash(git push origin HEAD:main*)", "Bash(git push origin main*)"]
 # Rules that run whatever follows: a shell, eval, env, source, nohup and the like.
 ANY_COMMAND = re.compile(
@@ -217,7 +222,8 @@ How to run commands (the permission checks refuse anything else):
 - One simple command per call. No $VARIABLES, no $(...), no quoting tricks, no loops.
 - Run git from the current directory, never after cd (cd somewhere && git ... is refused).
 - Keep output files inside the current directory (e.g. ./tmp-build.log), never in /tmp.
-- For anything longer, write a small script file here and run it with python3.
+- Use the commands the skill, the notes and this prompt name, typed exactly as written there.
+  Do not write a script to get around a refused command: file a task instead.{checks}
 - Skills are edited in skills/<name>/ when that folder exists; .claude/ is never writable.
 
 Rules:
@@ -419,6 +425,15 @@ def specs(
     schedules = data.get("schedules") or {}
     if not isinstance(schedules, dict):
         raise ManifestError("schedules: expected an object of name: schedule")
+    runner = data.get("runner") or {}
+    if not isinstance(runner, dict):
+        raise ManifestError("runner: expected an object")
+    checks = _strings(runner.get("checks"), "runner.checks")
+    # Schedules may run the project's checks too, but only in exactly the form allowed.
+    check_lines = "".join(f"\n    {check}" for check in checks)
+    check_text = (
+        f"\n- The project's checks, each run exactly like this:{check_lines}" if checks else ""
+    )
     jobs: list[JobSpec] = []
     off: list[str] = []
     for key, raw in schedules.items():
@@ -446,9 +461,10 @@ def specs(
             skill=skill,
             notes=f"\n{notes}\n" if notes else "",
             tickets=TICKET_RULES[tickets],
+            checks=check_text,
         )
         allow = [
-            "Bash(wttr add *)", f"Skill({skill})", *setup_rules, *LOOK, *shared,
+            "Bash(wttr add *)", f"Skill({skill})", *BOARD, *setup_rules, *LOOK, *shared,
             *_rules(raw.get("allow"), f"{here}.allow", where),
         ]  # fmt: skip
         catchup = _text(raw.get("catchup"), f"{here}.catchup", "one")
@@ -463,9 +479,6 @@ def specs(
         agent = _agent(raw.get("agent"), f"{here}.agent", default_agent)
         run, args, command = _build(agent, allow, block, mcp.config, where)
         jobs.append(JobSpec(name, cron, prompt, args, timeout, catchup, zone, run, command))
-    runner = data.get("runner") or {}
-    if not isinstance(runner, dict):
-        raise ManifestError("runner: expected an object")
     name = worker_job(project)
     off.append(f"{project}-cards")  # the runner's old name: left over once this one exists
     if runner.get("enabled", True) is not True:
@@ -474,7 +487,6 @@ def specs(
         ship = _text(runner.get("ship"), "runner.ship", "pr")
         if ship not in SHIPS:
             raise ManifestError(f"runner.ship: one of {', '.join(SHIPS)}")
-        checks = _strings(runner.get("checks"), "runner.checks")
         timeout = _text(runner.get("timeout"), "runner.timeout", "90m")
         if not DURATION.fullmatch(timeout):
             raise ManifestError(f"runner.timeout: {timeout!r}: use a duration like 90m")
@@ -487,7 +499,7 @@ def specs(
             no_main="" if ship == "push" else " Never push straight to main: always a PR.",
         )
         allow = [
-            "Bash(wttr next)", "Bash(wttr next *)",
+            "Bash(wttr next)", "Bash(wttr next *)", *BOARD,
             "Bash(wttr comment *)", "Bash(wttr add *)",
             *setup_rules, *LOOK, *WORK, *shared,
             *_rules(runner.get("allow"), "runner.allow", where),
