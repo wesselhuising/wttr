@@ -173,11 +173,11 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "Chat",
         (
-            (
-                "a",
-                "ask wttr: an agent session (claude, codex or opencode) that knows the "
-                "projects, schedules and cards, and can change them with you; quit it to return",
-            ),
+            ("a", "ask wttr about the projects, schedules and cards, or to change them"),
+            ("", "wttr's own job answers, live, in the conversation"),
+            ("↑", "in the question box: the conversation so far"),
+            ("y", "in the conversation: import the wttr.json changes an answer made"),
+            ("o", "in the conversation: the full log of the run answering now"),
         ),
     ),
     (
