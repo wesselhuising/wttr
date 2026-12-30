@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .agentcron import Job, JobsResult
+from .board import ASK_JOB
 from .chat import project_dirs, snapshot
 from .editing import FileChange, Proposal
 from .manifest import FILE as MANIFEST
@@ -24,7 +25,7 @@ from .page import Section, text_lines
 from .sanitize import clean_line, clean_text
 from .storage import Question, Task
 
-JOB = "wttr-ask"
+JOB = ASK_JOB
 TIMEOUT = "20m"
 HISTORY = 6  # earlier questions and answers a run sees
 HEADER = "# Made by wttr for questions asked in the board (a). wttr rewrites it.\n"

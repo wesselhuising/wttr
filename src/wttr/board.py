@@ -35,6 +35,21 @@ def worker_job(project: str, jobs: JobsResult | None = None) -> str:
     return name
 
 
+ASK_JOB = "wttr-ask"  # wttr's own job that answers questions (a)
+
+
+def is_hidden(name: str) -> bool:
+    """Jobs that run on demand, not on a schedule: ticket runners and wttr-ask."""
+    return is_runner(name) or name == ASK_JOB
+
+
+def job_label(name: str, short: str) -> str:
+    """How an on-demand job is named in lists; others keep their short name."""
+    if name == ASK_JOB:
+        return "ask wttr"
+    return "ticket runner" if is_runner(name) else short
+
+
 def is_runner(name: str) -> bool:
     """Ticket runners are run settings, not schedules: the board keeps them out of that list."""
     return name.endswith((WORKER_SUFFIX, LEGACY_SUFFIX))
@@ -142,6 +157,11 @@ class DraftWorker:
 
 
 @dataclass(frozen=True)
+class Undo:
+    """Bring back the ticket deleted last (u)."""
+
+
+@dataclass(frozen=True)
 class AskQuestion:
     """Queue a question for wttr's own job and show the conversation."""
 
@@ -165,7 +185,7 @@ class OpenRuns:
 
 Effect = Union[
     Quit, Refresh, Move, Delete, Create, OpenDetail, OpenLog, OpenSchedule, RunJob, SetPaused,
-    CancelRun, OpenRuns, AskQuestion, OpenAsk, ImportChanges, AddComment, StartTicket,
+    CancelRun, OpenRuns, Undo, AskQuestion, OpenAsk, ImportChanges, AddComment, StartTicket,
     ProposeChange, ApplyChange, DraftWorker,
 ]  # fmt: skip
 
@@ -203,7 +223,8 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("c", "comment on the ticket: feedback for you or for Claude"),
             ("S", "start Claude on the ticket; moving it into To do does the same"),
             ("d", "close the ticket: move it to Done"),
-            ("x", "delete the ticket (asks first)"),
+            ("x", "delete the ticket; u brings it back"),
+            ("u", "undo the last delete"),
             ("/", "filter tickets; enter keeps it, esc clears it"),
             ("P", "show one project, the next, … then all again"),
             ("r", "reload tickets and schedules"),
@@ -218,10 +239,10 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             ("j / k", "next / previous schedule"),
             ("enter", "details: settings, next fires and recent runs"),
-            ("R", "start a run now (asks first)"),
+            ("R", "start a run now"),
             ("p", "pause or resume the schedule"),
             ("o", "open the log of its last run"),
-            ("c", "cancel the run that is going on (asks first)"),
+            ("c", "cancel the run that is going on"),
             ("v", "its run history"),
             ("e", "change it: ask Claude, see the diff, y applies"),
             ("esc  tab", "back to the tickets"),
@@ -307,6 +328,7 @@ class Board:
     comment_on: int = 0  # the ticket a comment being typed is for
     change_job: str = ""  # the schedule a change request being typed is for
     imports: list[str] = field(default_factory=list)  # repos whose wttr.json an answer changed
+    confirm_actions: bool = False  # WTTR_CONFIRM=1: ask y/N before delete, run, cancel, start
     comment_counts: dict[int, int] = field(default_factory=dict)
 
     # -- data ------------------------------------------------------------------------------
@@ -369,7 +391,7 @@ class Board:
     def schedules(self) -> tuple[Job, ...]:
         """The schedules shown: those of the chosen project, or all; ticket runners are not."""
         return tuple(
-            job for job in self.all_jobs if self.in_project(job.project) and not is_runner(job.name)
+            job for job in self.all_jobs if self.in_project(job.project) and not is_hidden(job.name)
         )
 
     def cycle_project(self) -> None:
@@ -552,7 +574,7 @@ class Board:
         return next((t for t in self.tasks if t.id == task_id), None)
 
     def _ticket_action(self, task: Task, key: str) -> Effect | None:
-        """c comments; S starts the ticket runner; d closes (to Done); x deletes (asks)."""
+        """c comments; S starts the ticket runner; d closes (to Done); x deletes."""
         if key == "c":
             self.mode, self.input, self.comment_on = Mode.COMMENT, "", task.id
             return None
@@ -562,8 +584,7 @@ class Board:
                 return None
             return Move(task.id, "done")
         if key == "x":
-            self._ask(f"Delete #{task.id} “{task.title}”?", Delete(task.id), "Not deleted")
-            return None
+            return self._ask(f"Delete #{task.id} “{task.title}”?", Delete(task.id), "Not deleted")
         return self._start(task, ask=True)
 
     def _start(self, task: Task, *, ask: bool) -> Effect | None:
@@ -582,7 +603,7 @@ class Board:
             return StartTicket(task.id, worker)
         else:
             question = f"Start Claude on #{task.id} in {task.project}?"
-            self._ask(question, StartTicket(task.id, worker), "Not started")
+            return self._ask(question, StartTicket(task.id, worker), "Not started")
         return None
 
     def _runner_broken(self, name: str) -> bool:
@@ -590,14 +611,20 @@ class Board:
         job = self.jobs.get(name) if self.jobs else None
         return job is not None and (job.paused or bool(job.next_fire))
 
-    def _ask(self, question: str, effect: Effect, refused: str) -> None:
+    def _ask(self, question: str, effect: Effect, refused: str) -> Effect | None:
+        """Ask y/N first only when the owner wants that (WTTR_CONFIRM); else just do it."""
+        if not self.confirm_actions:
+            return effect
         self.confirm, self.mode = Confirm(question, effect, refused), Mode.CONFIRM
+        return None
 
     def _run_actions(self, job: Job, key: str) -> Effect | None:
         """Keys that act on a schedule, from the list or from its details."""
         if key == "R":
             note = " (one is already going)" if job.last_state in ACTIVE_STATES else ""
-            self._ask(f"Start a run of {job.name} now{note}?", RunJob(job.name), "Not started")
+            return self._ask(
+                f"Start a run of {job.name} now{note}?", RunJob(job.name), "Not started"
+            )
         elif key == "p":
             return SetPaused(job.name, not job.paused)
         return None
@@ -632,7 +659,7 @@ class Board:
         elif key == "c":
             if job.last_state == "running" and job.last_run_id:
                 question = f"Cancel run {job.last_run_id} of {job.name}?"
-                self._ask(question, CancelRun(job.last_run_id), "Not cancelled")
+                return self._ask(question, CancelRun(job.last_run_id), "Not cancelled")
             elif job.last_state == "queued":
                 self.message = (
                     f"{job.name}'s run has not started yet; agentcron cancels only running runs"
@@ -722,6 +749,8 @@ class Board:
                 self.message = "Filter cleared"
         elif key == "r":
             return Refresh()
+        elif key == "u":
+            return Undo()
         elif key == "v":
             return OpenRuns("")
         return None

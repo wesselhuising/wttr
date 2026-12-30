@@ -74,8 +74,8 @@ wttr init
 3. **It opens an interactive session** in the agent CLI you have (`--harness` picks one:
    claude, codex, opencode or gemini). The agent reads each skill and asks you which ones to
    schedule and how often, what each may run, and how far a ticket in To do may go.
-4. **When you leave that session, it shows every job file it would create** and asks before
-   writing any. agentcron has to accept each one, or that file is undone.
+4. **When you leave that session, it shows every job file it would create** and writes them
+   (with `WTTR_CONFIRM=1` it asks first). agentcron has to accept each one, or that file is undone.
 
 Then open the board:
 
@@ -146,8 +146,8 @@ only you can read and passes it to the runs.
 | `H/L` | move a ticket; into To do starts an agent on it |
 | `enter` | the ticket: details, the conversation with the agent, who reported it |
 | `c` | comment on the ticket |
-| `S` | start an agent on the ticket (asks first) |
-| `n`, `x`, `/` | new ticket, delete (asks), filter |
+| `S` | start an agent on the ticket |
+| `n`, `x`, `u`, `/` | new ticket, delete, undo the delete, filter |
 | `tab` | the schedules: `enter` details, `R` run now, `p` pause, `c` cancel a run, `o` last log |
 | `e` | on a schedule: say what to change; an agent edits copies of the job and its skill, you see the diff, `y` applies |
 | `v` | run history; `enter` opens a run's live log |
@@ -221,6 +221,7 @@ only tickets you move to To do are ever worked on.
 |---|---|
 | `WTTR_DB` | `$XDG_DATA_HOME/wttr/board.db`, else `~/.local/share/wttr/board.db` |
 | `WTTR_AGENTCRON` | `agentcron` on PATH |
+| `WTTR_CONFIRM` | off: wttr acts without asking. Set to `1` to answer y/N before a delete, a run, a cancel or starting a ticket in the board, and before `wttr init` and `wttr import` write anything. |
 
 agentcron strips `AGENTCRON_*` variables from runs, so wttr uses its own prefix. Before a
 database upgrade the old file is copied next to it (`board.db.v1-<time>-<pid>.bak`).

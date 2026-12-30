@@ -75,20 +75,31 @@ def test_reopening_a_duplicate_shows_an_error(store: Store) -> None:
     assert store.get(2).status == "done"  # type: ignore[union-attr]
 
 
-def test_x_y_deletes(store: Store) -> None:
+def test_x_deletes_and_u_brings_it_back(store: Store) -> None:
     c = make(store)
+    store.comment(2, "keep this")
     c.handle("x")
-    c.handle("y")
     assert store.get(2) is None
-    assert c.board.message == "Deleted #2"
+    assert c.board.message == "Deleted #2 · u undoes it"
     assert c.board.selected is not None and c.board.selected.id == 1
+    c.handle("u")
+    back = store.get(2)
+    assert back is not None and back.title == "newer" and c.board.message == "Brought back #2"
+    assert [x.body for x in store.comments(2)] == ["keep this"]
+    assert [x.run_id for x in store.sightings(2)] == ["r_2"]
+    c.handle("u")
+    assert c.board.message == "Nothing to undo"
 
 
-def test_x_n_keeps(store: Store) -> None:
+def test_with_confirm_x_asks_and_n_keeps(store: Store) -> None:
     c = make(store)
+    c.board.confirm_actions = True
     c.handle("x")
     c.handle("n")
     assert store.get(2) is not None
+    c.handle("x")
+    c.handle("y")
+    assert store.get(2) is None
 
 
 def test_n_adds_and_dedups(store: Store) -> None:
@@ -370,7 +381,6 @@ def test_start_while_the_worker_runs_does_not_start_it_twice(store: Store) -> No
     c.request_jobs()
     c.poll()
     c.handle("S")
-    c.handle("y")
     c.poll()
     assert "run shop-tickets" not in client.calls
     assert c.board.message == "Queued #2: shop-tickets is running and will take it"

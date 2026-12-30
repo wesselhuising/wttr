@@ -58,6 +58,7 @@ from .board import (
     RunJob,
     SetPaused,
     StartTicket,
+    Undo,
     worker_job,
 )
 from .chat import project_dirs
@@ -68,9 +69,20 @@ from .manifest import FILE as MANIFEST
 from .manifest import PLACEHOLDER
 from .page import Line, Section, kv, text_lines
 from .paths import config_dir as wttr_config_dir
+from .paths import confirming
 from .render import parse_time, relative, run_style, short_time, span, took
 from .setup import installed_mcp, run_import, write_private
-from .storage import AGENT_LABELS, OWNER, STATUS_LABELS, Comment, Sighting, Store, StoreError, Task
+from .storage import (
+    AGENT_LABELS,
+    OWNER,
+    STATUS_LABELS,
+    Comment,
+    Deleted,
+    Sighting,
+    Store,
+    StoreError,
+    Task,
+)
 from .transcript import transcript
 from .worker import draft_worker, repair_runner
 
@@ -256,6 +268,7 @@ class Controller:
         self.store = store
         self.client = client
         self.board = Board()
+        self.board.confirm_actions = confirming()
         self.quit = False
         self._executor = executor or ThreadPoolExecutor(max_workers=2)
         self._clock = clock
@@ -272,6 +285,7 @@ class Controller:
         self._proposal: Proposal | None = None
         self._ask_at, self._ask_out = clock(), False
         self._imports_text = ""
+        self._deleted: Deleted | None = None  # the last deleted ticket, for u
         self.reload()
 
     # -- ask wttr ---------------------------------------------------------------------------
@@ -694,9 +708,22 @@ class Controller:
             self._refresh_detail(task)
             board.message = f"Moved #{task.id} to {STATUS_LABELS[task.status]}"
         elif isinstance(effect, Delete):
+            kept = self.store.snapshot(effect.task_id)
             deleted = self.store.delete(effect.task_id)
             self.reload()
-            board.message = f"Deleted #{effect.task_id}" if deleted else "Already gone"
+            if deleted and kept is not None:
+                self._deleted = kept
+                board.message = f"Deleted #{effect.task_id} · u undoes it"
+            else:
+                board.message = "Already gone"
+        elif isinstance(effect, Undo):
+            if self._deleted is None:
+                board.message = "Nothing to undo"
+                return
+            restored = self.store.restore(self._deleted)
+            self._deleted = None
+            self.reload(select_id=restored.id)
+            board.message = f"Brought back #{restored.id}"
         elif isinstance(effect, Create):
             result = self.store.add(effect.title, project=board.project)
             self.reload(select_id=result.task.id)
