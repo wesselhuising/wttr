@@ -32,6 +32,9 @@ Python 3.9+, standard library only. macOS and Linux.
   **needs you** with a question, and you answer with a comment.
 - **Live output.** Every run streams what the agent says and does, so you can watch it work
   and see exactly which steps were refused.
+- **Use it anywhere.** The board in your terminal, the board of another machine
+  (`wttr --remote`), or in a browser and your own apps through an optional
+  [hub](#in-the-browser-and-in-your-own-apps-the-hub), without opening a single port.
 - **Your rules stay in charge.** You decide what each job may run. wttr adds the parts that
   every job gets and that no prompt can talk its way around (see [Safety](#safety)).
 
@@ -260,6 +263,100 @@ It is the same board as on the server itself, which talks to its own API the sam
 tickets, comments, starting tickets, schedules, runs and live logs, asking wttr. The server's `wttr serve` starts runners and keeps answers. Changing a
 schedule with `e` and setting up runners start an agent CLI, so they run on the server:
 over `--remote` the board says so.
+
+## In the browser and in your own apps: the hub
+
+Want your board in a browser, on your phone, or in an app you build yourself, without
+opening a port on your machine? Run a **hub** on any small server (a VPS, a Raspberry Pi
+with a public address, anything with HTTPS). Your machine **pushes** its board to the hub;
+browsers and apps read the hub. Nothing ever connects *to* your machine.
+
+```
+ your machine                         a server you rent                 anywhere
+┌───────────────────┐   pushes out   ┌─────────────────┐   reads    ┌────────────────┐
+│ wttr serve        │ ─────────────▶ │ wttr hub serve  │ ◀───────── │ browser, apps, │
+│ agentcron, repos, │                │ a copy of your  │            │ your iOS app…  │
+│ agents, tickets   │                │ board, tokens   │            │                │
+└───────────────────┘                └─────────────────┘            └────────────────┘
+   the real board                       no agents, no code              JSON + OpenAPI
+```
+
+### Set it up: three steps
+
+**1. On the server**, install wttr and start the hub:
+
+```sh
+brew install wesselhuising/tap/wttr       # or: uv tool install git+https://github.com/wesselhuising/wttr
+wttr hub serve                            # listens on 127.0.0.1:7350
+```
+
+Put HTTPS in front of it. With [Caddy](https://caddyserver.com) that is one line in a
+`Caddyfile`, and Caddy gets the certificate for you:
+
+```
+hub.example.com {
+    reverse_proxy 127.0.0.1:7350
+}
+```
+
+**2. Still on the server**, make a token for your machine and one for each app:
+
+```sh
+wttr hub machine add home                 # prints a token for your machine
+wttr hub app add browser                  # prints a token for the web page
+```
+
+**3. On your machine**, connect it (paste the machine token when asked):
+
+```sh
+wttr hub connect https://hub.example.com
+```
+
+That's it. Within a minute your board is at `https://hub.example.com`: paste the app token
+in the page and you see your tickets, their comments, your schedules and what is running.
+`wttr serve` keeps it up to date (every 15 seconds) from then on.
+
+### What goes up, what stays home
+
+| Goes to the hub | Stays on your machine |
+|---|---|
+| tickets, comments, which runs saw them | run logs (they can contain code and secrets) |
+| schedule names, cron, last state, next run | prompts, job files, permissions |
+| the runs going on now | your repositories, `.env`, agent sign-ins |
+
+Your machine stays the real board. If the hub is down or gone, nothing is lost: your board
+keeps working, and the hub catches up when it is back.
+
+### Build your own app on it
+
+The hub speaks the same JSON as the [local API](#the-api), described at
+`/openapi.json`, so any language can generate a client for it (Swift for an iOS app, say).
+Give every app its own token with `wttr hub app add <name>`, and revoke it with
+`wttr hub app revoke <name>`. A web page hosted on another site may call the hub when you
+list its address: `WTTR_HUB_ORIGINS="https://my-ui.example.com" wttr hub serve`.
+
+```sh
+curl -H "Authorization: Bearer $APP_TOKEN" https://hub.example.com/tickets?status=todo
+```
+
+Several machines can push to one hub (`wttr hub machine add work`, then
+`wttr hub connect` on that machine); every ticket and schedule then says which machine it
+is on.
+
+**This first version reads only.** Next: apps send commands (comment, move, start a
+ticket) that your machine picks up and applies, within limits you set on your machine.
+
+### Safety
+
+- **Only outgoing connections.** Your machine calls the hub; the hub never calls it.
+- **Tokens:** one per machine (it may only push) and one per app (it may only read). The hub
+  keeps their SHA-256 hashes, never the tokens; `wttr hub tokens` shows when each was last
+  used. Revoking a machine also deletes its board from the hub.
+- **The web page** is three static files under a strict content security policy, and it
+  shows every ticket's text as plain text, never as HTML.
+- The hub listens on 127.0.0.1 unless you set `WTTR_HUB_HOST`; let your HTTPS proxy face
+  the internet. On your machine, `wttr hub connect` accepts only `https://` addresses.
+- `wttr hub disconnect` stops your machine pushing.
 
 ## Agents
 

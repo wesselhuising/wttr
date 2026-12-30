@@ -36,6 +36,9 @@ All four checks must pass before a commit. Small commits; never push or add a re
 | `serve.py` | `wttr serve`: starts queued runners and wttr-ask without the board; `wttr service` | no |
 | `api.py` | the JSON API in `wttr serve`: routes, token, OpenAPI built from the routes | no |
 | `remote.py` | the board's Store and agentcron calls over the API: local `wttr` (while `wttr serve` runs) and `--remote`; SSH tunnel | no |
+| `hub.py` | `wttr hub serve`: a copy of machines' boards for web pages and apps; tokens | no |
+| `hub_page/` | the hub's read-only page: static HTML, CSS, JS (textContent only, strict CSP) | no |
+| `hubsync.py` | `wttr serve` pushing this machine's board to a hub (outgoing only) | no |
 | `app.py` | Controller: applies Effects to store/agentcron, background calls | no |
 | `ui.py` | curses drawing and key translation only | yes |
 | `cli.py` | argparse commands; no arguments opens the board | no (lazy) |
@@ -55,5 +58,7 @@ All four checks must pass before a commit. Small commits; never push or add a re
 - Schema changes: append to `MIGRATIONS` in `storage.py`, never edit a released one; add a
   test that migrates an old database without losing tasks.
 - Writes go through `Store._tx()` (BEGIN IMMEDIATE); several runs may write at once.
-- Keep it small: no web UI, no plugins. The one background process is `wttr serve`: it
-  does what an open board would do on its own, and serves the API on 127.0.0.1 only.
+- Keep it small: no plugins. The one background process is `wttr serve`: it does what an
+  open board would do on its own, serves the API on 127.0.0.1 only, and pushes to a hub.
+  The only web UI is the hub's page (`hub_page/`): plain files, no build step, no framework.
+- Nothing on a user's machine listens on the network: the hub is reached by pushing out.

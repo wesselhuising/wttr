@@ -149,6 +149,25 @@ def build_parser() -> argparse.ArgumentParser:
         "in To do, start wttr-ask while questions wait, and keep their answers. Runs until "
         "stopped; 'wttr service install' keeps it running in the background.",
     )
+    hub = sub.add_parser(
+        "hub",
+        help="a copy of your boards on a server, for web pages and apps (optional)",
+        description="Run a hub (serve), make its tokens, or connect this machine to one. "
+        "Machines push to the hub; nothing on them listens on the network.",
+    )
+    hub_sub = hub.add_subparsers(dest="hub_command", metavar="action", required=True)
+    hub_sub.add_parser("serve", help="run the hub (behind an HTTPS reverse proxy)")
+    for kind in ("machine", "app"):
+        k = hub_sub.add_parser(kind, help=f"{kind} tokens on this hub")
+        k.add_argument("verb", choices=["add", "revoke"])
+        k.add_argument("name", help="lowercase letters, digits and dashes")
+    hub_sub.add_parser("tokens", help="list this hub's machines and apps")
+    conn = hub_sub.add_parser(
+        "connect", help="push this machine's board to a hub (asks for the machine token)"
+    )
+    conn.add_argument("url", help="the hub's https:// address")
+    hub_sub.add_parser("disconnect", help="stop pushing this machine's board to a hub")
+
     service = sub.add_parser("service", help="keep wttr serve running in the background")
     service.add_argument("action", choices=["install", "uninstall", "status", "token"])
 
@@ -404,11 +423,63 @@ def cmd_serve(args: argparse.Namespace, store: Store) -> int:
             print(f"API on http://127.0.0.1:{at} (token: wttr service token)", flush=True)
         except OSError as exc:
             print(f"{PROG}: no API, port {at}: {exc}", file=sys.stderr, flush=True)
+    import threading
+
+    from .hubsync import Sync
+
+    sync = Sync(db_path(), client, sys.stdout)
+    threading.Thread(target=sync.run, name="wttr-hub-sync", daemon=True).start()
     try:
         Service(store, client, beat=heartbeat_path()).run()
     except KeyboardInterrupt:
         print("stopped")
     return 0
+
+
+def cmd_hub(args: argparse.Namespace) -> int:
+    from . import hub, hubsync
+
+    action = args.hub_command
+    if action == "connect":
+        import getpass
+
+        prompt = "Machine token (from wttr hub machine add on the hub): "
+        token = getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline()
+        path = hubsync.connect(args.url, token.strip())
+        print(f"Saved {path}. wttr serve pushes this board to {args.url} within a minute.")
+        return 0
+    if action == "disconnect":
+        hubsync.config_path().unlink(missing_ok=True)
+        print("This machine no longer pushes to a hub.")
+        return 0
+    with hub.HubStore(hub.hub_db()) as store:
+        if action in ("machine", "app"):
+            if args.verb == "revoke":
+                found = store.revoke(action, args.name)
+                print(f"Revoked {args.name}" if found else f"No {action} called {args.name}")
+                return 0 if found else 1
+            scopes = ("read",) if action == "app" else ()
+            token = store.add_token(action, args.name, scopes)
+            print(f"{action} {args.name}: {token}")
+            print("Shown once; the hub keeps only its hash.")
+            if action == "machine":
+                print("On that machine: wttr hub connect https://<this hub>  (paste it there)")
+            return 0
+        if action == "tokens":
+            for row in store.tokens():
+                used = row["last_used"] or "never"
+                print(f"{row['kind']:8} {row['name']:24} {row['scopes']:6} last used {used}")
+            return 0
+        host = os.environ.get("WTTR_HUB_HOST", "127.0.0.1")
+        port = int(os.environ.get("WTTR_HUB_PORT", hub.PORT))
+        origins = tuple(o for o in os.environ.get("WTTR_HUB_ORIGINS", "").split() if o)
+        server = hub.serve(store, host, port, origins)
+        print(f"wttr hub on http://{host}:{port} (put HTTPS in front of it)", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("stopped")
+        return 0
 
 
 def cmd_service(args: argparse.Namespace) -> int:
@@ -552,6 +623,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_setup(args)
         if args.command == "service":
             return cmd_service(args)
+        if args.command == "hub":
+            return cmd_hub(args)
         with Store(db_path()) as store:
             if store.backup_path is not None:
                 print(

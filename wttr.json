@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "project": "wttr",
+  "setup": [
+    "uv sync"
+  ],
+  "allow": [],
+  "deny": [],
+  "schedules": {
+    "issues": {
+      "skill": "github-issues",
+      "cron": "17 8 * * *",
+      "enabled": true,
+      "timeout": "10m",
+      "tickets": "inbox",
+      "allow": [
+        "Bash(python3 .claude/skills/github-issues/sync.py)"
+      ]
+    }
+  },
+  "runner": {
+    "enabled": true,
+    "ship": "pr",
+    "checks": [
+      "uv run pytest",
+      "uv run ruff check .",
+      "uv run ruff format --check .",
+      "uv run mypy"
+    ],
+    "allow": [
+      "Bash(uv run pytest *)",
+      "Bash(uv run ruff *)",
+      "Bash(uv run mypy *)"
+    ],
+    "timeout": "90m"
+  }
+}
