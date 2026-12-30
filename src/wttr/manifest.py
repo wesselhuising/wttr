@@ -13,6 +13,8 @@ manifest (a person, or an agent during `init`) cannot leave them out or argue ar
       "deny": ["Bash(rm -rf *)"],             # blocked in every job, on top of wttr's blocks
       "agent": "claude",                      # claude (default), codex or opencode; also per
                                               # schedule and for the runner
+      "tickets": "decide",                    # inbox (default), decide or todo; also per
+                                              # schedule: where runs put the tickets they file
       "schedules": {
         "pulse": {"skill": "revenue-pulse", "cron": "23 9 * * *", "enabled": true,
                   "timeout": "90m", "allow": ["Bash(.claude/skills/revenue-pulse/run.sh)"],
@@ -169,6 +171,32 @@ def _text(value: Any, where: str, default: str = "") -> str:
     return value.strip()
 
 
+TICKETS = ("inbox", "decide", "todo")
+TICKET_RULES = {
+    "inbox": "",
+    "decide": """
+The owner gave this project's agent ownership of obvious work. Add --todo to wttr add when
+the ticket needs nothing from the owner: it is clear what to do and how to check it, it
+needs no decision or taste call, it touches no secrets, production data, billing or
+settings, and it is easy to undo. Then it goes straight to To do and the project's ticket
+runner does it. When in doubt, leave --todo off: it lands in the Inbox for the owner.
+""",
+    "todo": """
+The owner wants every ticket of this project worked on without asking: always add --todo
+to wttr add, so it goes straight to To do for the project's ticket runner. Put anything
+the owner must decide in the body; the runner hands such tickets back with --ask.
+""",
+}
+NO_TODO = ["Bash(wttr add * --todo*)", "Bash(wttr add --todo*)"]
+
+
+def _tickets(value: Any, where: str, default: str) -> str:
+    mode = _text(value, where, default)
+    if mode not in TICKETS:
+        raise ManifestError(f"{where}: one of {', '.join(TICKETS)}")
+    return mode
+
+
 def _setup_lines(steps: list[str]) -> str:
     if not steps:
         return ""
@@ -184,7 +212,7 @@ Use the {skill} skill.
 When you find work you will not finish in this run, file it on the owner's board:
   wttr add "short title" --body "what, why, and what you would do"
 Use the same title when you report the same thing again; the board counts it.
-
+{tickets}
 How to run commands (the permission checks refuse anything else):
 - One simple command per call. No $VARIABLES, no $(...), no quoting tricks, no loops.
 - Run git from the current directory, never after cd (cd somewhere && git ... is refused).
@@ -218,8 +246,9 @@ change anything in that folder.
 Then repeat until it prints "No queued tasks.":
 1. Run: wttr next
    It gives you one ticket, with its details and the owner's comments, and moves it to Doing.
-   A ticket is only here because the owner put it in To do: that is their go-ahead to do the
-   whole job. The latest comment from "you" is their newest instruction.
+   A ticket is only here because the owner put it in To do, or because the project lets its
+   schedules do that for work that needs nothing from the owner: either way it is the
+   go-ahead to do the whole job. The latest comment from "you" is their newest instruction.
 2. Start each ticket from a fresh branch off the newest {base} (others push too, and the
    ticket may have waited a while): git fetch origin, then
    git switch -c ticket-<id> origin/{base}
@@ -385,6 +414,7 @@ def specs(
     setup_rules = [f"Bash({s})" for s in setup]
     shared = [*_rules(data.get("allow"), "allow", where), *servers]
     default_agent = _agent(data.get("agent"), "agent", "claude")
+    default_tickets = _tickets(data.get("tickets"), "tickets", "inbox")
     denied = _denials(data.get("deny"), "deny", where)
     schedules = data.get("schedules") or {}
     if not isinstance(schedules, dict):
@@ -409,11 +439,13 @@ def specs(
         if not DURATION.fullmatch(timeout):
             raise ManifestError(f"{here}.timeout: {timeout!r}: use a duration like 90m")
         notes = _text(raw.get("notes"), f"{here}.notes")
+        tickets = _tickets(raw.get("tickets"), f"{here}.tickets", default_tickets)
         prompt = SCHEDULE_PROMPT.format(
             repo=where,
             setup=_setup_lines(setup),
             skill=skill,
             notes=f"\n{notes}\n" if notes else "",
+            tickets=TICKET_RULES[tickets],
         )
         allow = [
             "Bash(wttr add *)", f"Skill({skill})", *setup_rules, *LOOK, *shared,
@@ -426,6 +458,8 @@ def specs(
         # Schedules never push to main unless the manifest names such a push itself.
         to_main = any("HEAD:main" in rule or "origin main" in rule for rule in allow)
         block = BLOCKED + denied + ([] if to_main else NO_MAIN)
+        if tickets == "inbox":
+            block = block + NO_TODO  # only the owner moves this project's tickets to To do
         agent = _agent(raw.get("agent"), f"{here}.agent", default_agent)
         run, args, command = _build(agent, allow, block, mcp.config, where)
         jobs.append(JobSpec(name, cron, prompt, args, timeout, catchup, zone, run, command))

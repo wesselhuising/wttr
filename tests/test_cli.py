@@ -175,3 +175,15 @@ def test_comment_start_next_workflow(
     assert json.loads(run(capsys, "next", "--project", "site", "--json")[1]) is None
     with pytest.raises(SystemExit):  # --done and --ask together is a usage error
         run(capsys, "comment", "1", "x", "--done", "--ask")
+
+
+def test_add_todo_queues_it_for_the_ticket_runner(capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, _ = run(capsys, "add", "Fix the typo", "--project", "shop", "--job", "shop-seo",
+                       "--todo")  # fmt: skip
+    assert code == 0 and "in To do for shop's ticket runner" in out
+    code, out, _ = run(capsys, "show", "1", "--json")
+    shown = json.loads(out)
+    assert shown["status"] == "todo" and shown["agent"] == "queued"
+    assert "needs nothing from you" in shown["comments"][0]["body"]
+    code, out, _ = run(capsys, "add", "No project", "--project", "", "--todo")
+    assert "in Inbox" in out  # no project, no runner: it stays with the owner

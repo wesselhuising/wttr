@@ -128,6 +128,7 @@ No agent at hand? `wttr init --no-agent` writes the draft; edit it and run `wttr
 | `base` | The branch runs start from and tickets merge into. Default: origin's default branch. |
 | `allow` / `deny` | Permission rules for every job of the project, in Claude Code's form: `Bash(npm *)`, `WebFetch(domain:example.com)`, `Skill(name)`. `deny` adds blocks. |
 | `agent` | Which CLI runs the jobs: `claude` (default), `codex` or `opencode`. Also per schedule and for the runner. |
+| `tickets` | Where runs put the tickets they file. `inbox` (default): you decide what goes to To do. `decide`: a ticket that needs nothing from you (clear, no decision, no secrets/production/billing, easy to undo) goes straight to To do, and the rest goes to the Inbox. `todo`: every ticket goes straight to To do. Also per schedule. The ticket runner starts on them as soon as the board sees them. In `inbox` projects, runs can't use `--todo`. |
 | `schedules.<name>` | A job called `<project>-<name>`: the `skill` it uses, a five-field `cron` line in local time, `enabled`, `timeout`, its own `allow`, and `notes` with extra instructions. |
 | `runner` | The ticket runner, `<project>-tickets`. `ship` says how far a ticket goes: `pr` (open a pull request), `pr-merge` (merge it when the checks pass) or `push` (straight to main). `checks` are the commands that prove a change works. |
 
@@ -181,7 +182,7 @@ back-and-forth.
 The same work from a script or an agent:
 
 ```sh
-wttr add "Flaky checkout test" --body "fails 1 in 5 on CI"
+wttr add "Flaky checkout test" --body "fails 1 in 5 on CI" [--todo]
 wttr list [--json] [--status todo] [--project shop]
 wttr show 12
 wttr move 12 todo

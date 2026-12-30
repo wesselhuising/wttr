@@ -345,3 +345,26 @@ def test_every_run_starts_from_the_newest_base_branch(tmp_path: Path) -> None:
     assert "origin/release" in jobs[0].prompt
     with pytest.raises(ManifestError, match="not a branch name"):
         specs({**data, "base": "-x; rm"}, tmp_path)
+
+
+def test_tickets_setting_steers_where_runs_file(tmp_path: Path) -> None:
+    data: dict[str, Any] = {
+        "project": "shop",
+        "tickets": "decide",
+        "schedules": {"a": {"cron": "0 9 * * *"}, "b": {"cron": "0 9 * * *", "tickets": "inbox"},
+                      "c": {"cron": "0 9 * * *", "tickets": "todo"}},
+    }  # fmt: skip
+    _, jobs, _ = specs(data, tmp_path)
+    decide, inbox, todo = jobs[:3]
+    assert "Add --todo to wttr add when" in decide.prompt
+    assert "Bash(wttr add * --todo*)" not in decide.args
+    assert "--todo" not in inbox.prompt and "Bash(wttr add * --todo*)" in inbox.args
+    assert "always add --todo" in todo.prompt
+    assert (
+        "Bash(wttr add * --todo*)"
+        in specs({"project": "shop", "schedules": {"a": {"cron": "0 9 * * *"}}}, tmp_path)[1][
+            0
+        ].args
+    )  # inbox is the default
+    with pytest.raises(ManifestError, match="one of inbox, decide, todo"):
+        specs({**data, "tickets": "yolo"}, tmp_path)
