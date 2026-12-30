@@ -374,3 +374,14 @@ def test_every_run_may_read_the_board(tmp_path: Path) -> None:
     data = {"project": "shop", "schedules": {"a": {"cron": "0 9 * * *"}}}
     for job in specs(data, tmp_path)[1]:
         assert {"Bash(wttr list)", "Bash(wttr show *)", "Bash(wttr --help)"} <= set(job.args)
+
+
+def test_schedules_are_told_the_exact_checks(tmp_path: Path) -> None:
+    data = {
+        "project": "shop",
+        "schedules": {"a": {"cron": "0 9 * * *"}},
+        "runner": {"checks": ["cd web && npm run test", "make lint"]},
+    }
+    prompt = specs(data, tmp_path)[1][0].prompt
+    assert "each run exactly like this:\n    cd web && npm run test\n    make lint" in prompt
+    assert "run it with python3" not in prompt
