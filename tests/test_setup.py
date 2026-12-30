@@ -411,3 +411,15 @@ def test_auto_permissions_use_claude_auto_mode(tmp_path: Path) -> None:
 def test_permissions_must_be_rules_or_auto(tmp_path: Path) -> None:
     with pytest.raises(ManifestError, match="permissions: one of rules, auto"):
         specs({"project": "shop", "permissions": "bypassPermissions", "schedules": {}}, tmp_path)
+
+
+def test_project_notes_reach_every_run(tmp_path: Path) -> None:
+    data = {
+        "project": "shop",
+        "notes": "Ship improvements yourself.",
+        "schedules": {"a": {"cron": "0 9 * * *", "notes": "Measure first."}},
+        "runner": {},
+    }
+    a, runner = specs(data, tmp_path)[1]
+    assert "Ship improvements yourself.\nMeasure first." in a.prompt
+    assert "Ship improvements yourself." in runner.prompt

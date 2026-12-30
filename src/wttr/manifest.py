@@ -271,7 +271,7 @@ SHIP = {
 }
 
 RUNNER_PROMPT = """You work on wttr tickets the owner handed to you.
-
+{notes}
 You run in an agentcron git worktree of {repo}. Work in the current directory and do not
 change anything in that folder.
 {setup}
@@ -448,6 +448,8 @@ def specs(
     default_agent = _agent(data.get("agent"), "agent", "claude")
     default_tickets = _tickets(data.get("tickets"), "tickets", "inbox")
     default_mode = _permissions(data.get("permissions"), "permissions", "rules")
+    # The owner's instructions for every run of this project, before each schedule's own.
+    project_notes = _text(data.get("notes"), "notes")
     denied = _denials(data.get("deny"), "deny", where)
     schedules = data.get("schedules") or {}
     if not isinstance(schedules, dict):
@@ -480,7 +482,7 @@ def specs(
         timeout = _text(raw.get("timeout"), f"{here}.timeout", "30m")
         if not DURATION.fullmatch(timeout):
             raise ManifestError(f"{here}.timeout: {timeout!r}: use a duration like 90m")
-        notes = _text(raw.get("notes"), f"{here}.notes")
+        notes = "\n".join(n for n in (project_notes, _text(raw.get("notes"), f"{here}.notes")) if n)
         tickets = _tickets(raw.get("tickets"), f"{here}.tickets", default_tickets)
         prompt = SCHEDULE_PROMPT.format(
             repo=where,
@@ -527,6 +529,7 @@ def specs(
             ship=SHIP[ship].replace("origin/main", f"origin/{base}"),
             base=base,
             no_main="" if ship == "push" else " Never push straight to main: always a PR.",
+            notes=f"\n{project_notes}\n" if project_notes else "",
         )
         allow = [
             "Bash(wttr next)", "Bash(wttr next *)", *BOARD,
