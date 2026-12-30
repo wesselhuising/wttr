@@ -35,7 +35,7 @@ All four checks must pass before a commit. Small commits; never push or add a re
 | `render.py` | Board → rows of (text, style) segments | no |
 | `serve.py` | `wttr serve`: starts queued runners and wttr-ask without the board; `wttr service` | no |
 | `api.py` | the JSON API in `wttr serve`: routes, token, OpenAPI built from the routes | no |
-| `remote.py` | `wttr --remote`: the board's Store and agentcron calls over the API; SSH tunnel | no |
+| `remote.py` | the board's Store and agentcron calls over the API: local `wttr` (while `wttr serve` runs) and `--remote`; SSH tunnel | no |
 | `app.py` | Controller: applies Effects to store/agentcron, background calls | no |
 | `ui.py` | curses drawing and key translation only | yes |
 | `cli.py` | argparse commands; no arguments opens the board | no (lazy) |

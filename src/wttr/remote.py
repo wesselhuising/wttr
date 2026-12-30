@@ -236,6 +236,27 @@ class RemoteClient:
         return "", LOCAL_ONLY
 
 
+class LocalApiClient(RemoteClient):
+    """The board on the service's own machine: agentcron through the API, but job drafts
+    (an agent CLI and job files) stay local, as they always were."""
+
+    def draft_job(self, name: str, **settings: Any) -> tuple[str, str]:
+        from .agentcron import Client
+
+        return Client().draft_job(name, **settings)
+
+
+def local(env: Mapping[str, str] | None = None) -> Http | None:
+    """This machine's API when its wttr serve runs, else None (the board reads the database)."""
+    from .api import port, token_path
+    from .serve import service_alive
+
+    path = token_path(env)
+    if not service_alive(env) or not path.is_file():
+        return None
+    return Http(f"http://127.0.0.1:{port(env)}", path.read_text().strip())
+
+
 LOCAL_ONLY = "not over --remote: run wttr on the server for this (it starts an agent CLI there)"
 
 

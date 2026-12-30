@@ -447,12 +447,30 @@ def open_board() -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(f"{PROG}: the board needs a terminal; see '{PROG} --help'", file=sys.stderr)
         return 2
+    from typing import cast
+
     from .agentcron import Client
     from .app import Controller
+    from .remote import LocalApiClient, RemoteError, RemoteStore, local
     from .ui import run
 
+    http = local()
+    if http is not None:
+        try:
+            http.call("GET", "/status")
+        except RemoteError:
+            http = None  # an older wttr serve, or one still starting: read the database
+    if http is not None:
+        # Like any other client: the board talks to this machine's wttr serve.
+        run(Controller(cast(Store, RemoteStore(http)), cast(Client, LocalApiClient(http))))
+        return 0
     with Store(db_path()) as store:
-        run(Controller(store, Client()))
+        controller = Controller(store, Client())
+        controller.board.message = (
+            "wttr serve is not running: tickets start only while the board is open"
+            " (wttr service install)"
+        )
+        run(controller)
     return 0
 
 
