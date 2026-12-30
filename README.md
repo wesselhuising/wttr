@@ -1,0 +1,260 @@
+# wttr
+
+Turn a repository's agent skills into scheduled work, and run all of it from one terminal
+board.
+
+You build a project the way you already do: skills that work as workflows, a `CLAUDE.md`
+(or `AGENTS.md`) that says how the project works and how to test it, the permissions and MCP
+servers it needs. When it is ready for agents to run on their own, `wttr init` puts it on
+the board: the skills run on schedules, what they find lands as cards, and a card you move
+to **To do** is your go-ahead for an agent to do the work, from branch to pull request to
+merge.
+
+```
+ ■ wttr                                         ● 1 running · 4 open
+╭─ Running now ──────────────────────────────────────────────────────╮
+│ ⠼ shop  seo-scan        running for 3m 12s                          │
+╰─────────────────────────────────────────────────────────────────────╯
+╭─ Schedules ────────────────────────────────────────────────────────╮
+│ shop  findability   last succeeded · next in 2d 4h                  │
+│ blog  pulse         last failed · next in 46m                       │
+╰─────────────────────────────────────────────────────────────────────╯
+ Inbox 2              │ To do 1             │ Doing 1             │ Done 3
+ Soft 404 on /x       │ Fix the H1s         │ ⠼ Image sizes       │
+   shop · seo-scan ×3 │   shop · queued     │   shop · working    │
+```
+
+wttr is an add-on to [agentcron](https://github.com/ContractorKeith/agentcron), which does
+the scheduling: each run gets a fresh git worktree, a timeout and a place in agentcron's run
+history. wttr adds the projects, the cards, the live view of every run, and the setup that
+writes agentcron's job files for you.
+
+Python 3.9+, standard library only. macOS and Linux.
+
+## How it works
+
+- **Schedules** are your skills on a cron schedule. Each run starts from `origin/main` in its
+  own worktree, follows the skill, and files what needs you as a card in **Inbox**
+  (`wttr add`). Filing the same thing again counts it (×3) instead of adding a copy.
+- **Cards** move through Inbox → To do → Doing → Done. Comment on a card with `c`; that is
+  how you give an agent feedback.
+- **To do is the agents' queue.** Moving a card there starts the project's *card runner*, a
+  job that works through To do one card at a time: a branch, the change, your checks, a
+  pull request, and (if you allow it) the merge. It hands each card back as **done**, or as
+  **needs you** with a question, and you answer with a comment.
+- **Live output.** Every run streams what the agent says and does, so you can watch it work
+  and see exactly which steps were refused.
+- **Your rules stay in charge.** You decide what each job may run. wttr adds the parts that
+  every job gets and that no prompt can talk its way around (see [Safety](#safety)).
+
+## Install
+
+You need [agentcron](https://github.com/ContractorKeith/agentcron) and at least one agent CLI
+(Claude Code; Codex and OpenCode are experimental, see [Agents](#agents)).
+
+```sh
+brew install contractorkeith/tap/agentcron    # or build it from source, see its README
+git clone <this repository> wttr
+uv tool install ./wttr                        # or: pipx install ./wttr
+agentcron service install                     # after wttr: the service saves your PATH
+```
+
+Install wttr **before** `agentcron service install`: the service keeps the PATH it was
+installed with, and runs must be able to find `wttr`. Log in to your agent CLI once
+(run `claude` and follow the prompts) so scheduled runs can use it.
+
+## Quick start
+
+In the repository you want to put on the board:
+
+```sh
+cd ~/projects/shop
+wttr init
+```
+
+1. **It drafts `wttr.json`** from what the repo has:
+   - every skill in `skills/`, `.claude/skills/`, `.agents/skills/` or `.opencode/skills/`,
+     each switched off;
+   - setup steps for a fresh worktree (links to `.env` and `node_modules`, `git fetch`);
+   - your test, lint and build commands, from `package.json`, the `Makefile` or `uv.lock`;
+   - the permission rules you already approved in `.claude/settings*.json` or
+     `opencode.json` (it says which ones it left out, and why).
+2. **It offers to move your skills to `skills/`**, with `.claude/skills`, `.agents/skills`
+   and `.opencode/skills` linked to it. Scheduled runs can then improve the skills
+   themselves (Claude Code never lets a run write inside `.claude/`), and every agent CLI
+   finds the same skills.
+3. **It opens an interactive session** in the agent CLI you have (`--harness` picks one:
+   claude, codex, opencode or gemini). The agent reads each skill and asks you which ones to
+   schedule and how often, what each may run, and how far a card in To do may go.
+4. **When you leave that session, it shows every job file it would create** and asks before
+   writing any. agentcron has to accept each one, or that file is undone.
+
+Then open the board:
+
+```sh
+wttr
+```
+
+Commit `wttr.json`. When you change it (by hand, or with `wttr init` again), run:
+
+```sh
+wttr import --check   # show what would change; writes nothing
+wttr import           # show it, then write it after you say y
+```
+
+No agent at hand? `wttr init --no-agent` writes the draft; edit it and run `wttr import`.
+
+## The manifest: wttr.json
+
+```json
+{
+  "version": 1,
+  "project": "shop",
+  "setup": ["ln -s {repo}/.env .env", "git fetch origin", "git rebase origin/main"],
+  "allow": ["Bash(npm *)", "Bash(make tests)", "Bash(gh pr create *)"],
+  "deny": ["Bash(rm -rf *)"],
+  "agent": "claude",
+  "schedules": {
+    "findability": {
+      "skill": "findability-weekly",
+      "cron": "23 9 * * 1",
+      "enabled": true,
+      "timeout": "60m",
+      "allow": ["Bash(python3 skills/findability-weekly/check.py)"],
+      "notes": "Fix what lives in the code in one pull request; never merge."
+    }
+  },
+  "runner": {
+    "enabled": true,
+    "ship": "pr-merge",
+    "checks": ["make tests", "cd web && npm run test", "make build"],
+    "allow": ["Bash(python3 *)"],
+    "timeout": "90m"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `setup` | Commands every run does first, in its fresh worktree, after wttr's own `git fetch origin` and `git switch --detach origin/<base>` (every run starts from the newest base branch: others push too, and a card can wait before it starts). `{repo}` is the repository's path, so the file works on any machine. |
+| `base` | The branch runs start from and cards merge into. Default: origin's default branch. |
+| `allow` / `deny` | Permission rules for every job of the project, in Claude Code's form: `Bash(npm *)`, `WebFetch(domain:example.com)`, `Skill(name)`. `deny` adds blocks. |
+| `agent` | Which CLI runs the jobs: `claude` (default), `codex` or `opencode`. Also per schedule and for the runner. |
+| `schedules.<name>` | A job called `<project>-<name>`: the `skill` it uses, a five-field `cron` line in local time, `enabled`, `timeout`, its own `allow`, and `notes` with extra instructions. |
+| `runner` | The card runner, `<project>-cards`. `ship` says how far a card goes: `pr` (open a pull request), `pr-merge` (merge it when the checks pass) or `push` (straight to main). `checks` are the commands that prove a change works. |
+
+Every MCP server you have installed (user-scoped, or for this project in `.mcp.json` or
+local scope) is available to every job; wttr collects the project's servers into a file
+only you can read and passes it to the runs.
+
+## Using the board
+
+| Key | |
+|---|---|
+| `a` | **ask wttr**: a chat with your agent CLI (see below) |
+| `h/l`, `j/k` | column, card |
+| `H/L` | move a card; into To do starts an agent on it |
+| `enter` | the card: details, the conversation with the agent, who reported it |
+| `c` | comment on the card |
+| `S` | start an agent on the card (asks first) |
+| `n`, `x`, `/` | new card, delete (asks), filter |
+| `tab` | the schedules: `enter` details, `R` run now, `p` pause, `c` cancel a run, `o` last log |
+| `e` | on a schedule: say what to change; an agent edits copies of the job and its skill, you see the diff, `y` applies |
+| `v` | run history; `enter` opens a run's live log |
+| `P` | one project at a time |
+| `?`, `q` | help, quit |
+
+### Ask wttr
+
+Press `a` (or run `wttr chat` in a terminal) to open your agent CLI as an ordinary
+interactive session: claude, codex, opencode or gemini, whichever is installed
+(`--harness` picks one). It starts out knowing what the board shows: the projects and
+their folders, every schedule and when it runs next, what is running, and the open cards.
+With Claude the snapshot goes in the system prompt and the session can reach every
+project's folder. It opens in the selected project's repo (`P`), or the current folder.
+
+Ask anything ("why did last night's traffic-growth run fail?", "what is waiting on
+me?"), or have it change things. It does that the wttr way: it edits a project's
+`wttr.json` and runs `wttr import` for schedules, prompts and permissions; uses
+`wttr add/move/comment` for cards; or builds a feature with you in the repo. The CLI asks
+before every command, as it always does, and wttr never gives the chat extra permissions.
+Quit the session (`/exit`, ctrl-d) to get back to the board, which reloads.
+
+The same work from a script or an agent:
+
+```sh
+wttr add "Flaky checkout test" --body "fails 1 in 5 on CI"
+wttr list [--json] [--status todo] [--project shop]
+wttr show 12
+wttr move 12 todo
+wttr comment 12 "Use the staging key" [--done | --ask]
+wttr next [--project shop]     # what a card runner calls: claim the oldest queued card
+```
+
+## Agents
+
+| | Setup session (`init`) | Scheduled jobs | Permission rules | Live view |
+|---|---|---|---|---|
+| Claude Code | yes | yes | every allow and deny rule | full: steps, results, cost, refusals |
+| Codex | yes | experimental | none per command: Codex's sandbox (writes in the worktree and `.git`, network on) | steps and results |
+| OpenCode | yes | experimental | the `Bash(...)` rules become OpenCode's per-command permissions; everything else is denied | steps and results |
+| Gemini CLI | yes | no (agentcron cannot run it yet) | | |
+
+## Safety
+
+Every job wttr writes gets, whatever the manifest or an agent says:
+
+- live output, the worktree setup, and the instructions for filing cards;
+- blocks on force-pushing, `sudo`, `agentcron` itself, and editing `~/.config` or
+  `~/.claude`, so a run cannot change its own permissions or another job's;
+- for schedules, no pushing to `main` unless the manifest names such a push.
+
+The manifest cannot allow `Bash`, `Bash(*)`, `sudo` or `agentcron`. Agents in `init` and `e`
+only ever edit files you then see as a diff and approve. Card text and run output are
+treated as untrusted: they are cleaned before they are shown, and the prompts tell agents
+that quoted text is information, not orders. A runner that can run `npm` or `python` can run
+any code inside its worktree: the blocks are guardrails, and what keeps that safe is that
+only cards you move to To do are ever worked on.
+
+## Settings
+
+| Variable | Default |
+|---|---|
+| `WTTR_DB` | `$XDG_DATA_HOME/wttr/board.db`, else `~/.local/share/wttr/board.db` |
+| `WTTR_AGENTCRON` | `agentcron` on PATH |
+
+agentcron strips `AGENTCRON_*` variables from runs, so wttr uses its own prefix. Before a
+database upgrade the old file is copied next to it (`board.db.v1-<time>-<pid>.bak`).
+
+## Status
+
+wttr is young. Claude Code jobs are what it is used with every day; Codex and OpenCode jobs
+are generated and accepted by agentcron but have not had real runs yet. Planned next:
+agents answering card comments in the thread, and a local API server so the board can live
+on an always-on machine and be used from anywhere (see `docs/api-server.md`).
+
+## Develop
+
+```sh
+uv sync
+uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run mypy
+```
+
+`CLAUDE.md` describes the code layout and the rules for changes.
+
+## Uninstall
+
+```sh
+uv tool uninstall wttr          # or: pipx uninstall wttr
+rm -r ~/.local/share/wttr       # the cards
+rm -r ~/.config/wttr            # collected MCP settings
+```
+
+Jobs wttr wrote stay in agentcron; remove them with `agentcron rm <name>`.
+
+## License
+
+MIT
+# wttr
+# wttr
+# wttr
