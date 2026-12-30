@@ -281,7 +281,7 @@ def test_show_reports_an_invalid_job_file() -> None:
     # Captured from agentcron v0.1.0: exit 0, but the job cannot be loaded.
     raw = (
         '{"status":"invalid","error":"schedule: expected five cron fields","job":{"name":'
-        '"bad-cards","schedule":""},"state":{"name":"bad-cards"},"next":[],"runs":[]}'
+        '"bad-tickets","schedule":""},"state":{"name":"bad-tickets"},"next":[],"runs":[]}'
     )
-    detail = client(FakeRun(stdout=raw)).show("bad-cards")
+    detail = client(FakeRun(stdout=raw)).show("bad-tickets")
     assert detail.error == "invalid job file: schedule: expected five cron fields"

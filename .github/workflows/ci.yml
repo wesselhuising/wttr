@@ -2,7 +2,10 @@ name: ci
 
 on:
   push:
+    branches: [main]  # branches are tested through their pull request, once
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"  # weekly, so macOS keeps being checked
 
 permissions:
   contents: read
@@ -14,6 +17,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.9", "3.13"]
+        # GitHub's macOS runners are often out of capacity: pull requests test on Ubuntu,
+        # main and the weekly run test macOS too.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

@@ -17,17 +17,27 @@ from .agentcron import ACTIVE_STATES, Job, JobsResult, Run, RunsResult
 from .page import KEY_WIDTH, Row, Section, layout, plain
 from .storage import MAX_COMMENT, MAX_QUESTION, MAX_TITLE, STATUS_LABELS, STATUSES, Task
 
-WORKER_SUFFIX = "-cards"
+WORKER_SUFFIX = "-tickets"
+LEGACY_SUFFIX = "-cards"  # runners made before tickets were called tickets
 
 
-def worker_job(project: str) -> str:
-    """A project's card runner: the never-firing agentcron job that runs started cards."""
-    return f"{project}{WORKER_SUFFIX}" if project else ""
+def worker_job(project: str, jobs: JobsResult | None = None) -> str:
+    """A project's ticket runner: the never-firing agentcron job that runs started tickets.
+
+    With the job list, a runner still named <project>-cards (not yet imported again) counts.
+    """
+    if not project:
+        return ""
+    name = f"{project}{WORKER_SUFFIX}"
+    legacy = f"{project}{LEGACY_SUFFIX}"
+    if jobs is not None and jobs.get(name) is None and jobs.get(legacy) is not None:
+        return legacy
+    return name
 
 
 def is_runner(name: str) -> bool:
-    """Card runners are run settings, not schedules: the board keeps them out of that list."""
-    return name.endswith(WORKER_SUFFIX)
+    """Ticket runners are run settings, not schedules: the board keeps them out of that list."""
+    return name.endswith((WORKER_SUFFIX, LEGACY_SUFFIX))
 
 
 COLUMNS = len(STATUSES)
@@ -109,9 +119,9 @@ class AddComment:
 
 
 @dataclass(frozen=True)
-class StartCard:
+class StartTicket:
     task_id: int
-    worker: str  # the project's worker job, <project>-cards
+    worker: str  # the project's worker job, <project>-tickets
 
 
 @dataclass(frozen=True)
@@ -128,7 +138,7 @@ class ApplyChange:
 @dataclass(frozen=True)
 class DraftWorker:
     project: str
-    task_id: int = 0  # the card to start once the runner exists
+    task_id: int = 0  # the ticket to start once the runner exists
 
 
 @dataclass(frozen=True)
@@ -155,7 +165,7 @@ class OpenRuns:
 
 Effect = Union[
     Quit, Refresh, Move, Delete, Create, OpenDetail, OpenLog, OpenSchedule, RunJob, SetPaused,
-    CancelRun, OpenRuns, AskQuestion, OpenAsk, ImportChanges, AddComment, StartCard,
+    CancelRun, OpenRuns, AskQuestion, OpenAsk, ImportChanges, AddComment, StartTicket,
     ProposeChange, ApplyChange, DraftWorker,
 ]  # fmt: skip
 
@@ -173,7 +183,7 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "Chat",
         (
-            ("a", "ask wttr about the projects, schedules and cards, or to change them"),
+            ("a", "ask wttr about the projects, schedules and tickets, or to change them"),
             ("", "wttr's own job answers, live, in the conversation"),
             ("↑", "in the question box: the conversation so far"),
             ("y", "in the conversation: import the wttr.json changes an answer made"),
@@ -181,24 +191,24 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ),
     ),
     (
-        "Cards",
+        "Tickets",
         (
             ("h / l", "previous / next column (or ← →)"),
-            ("j / k", "next / previous card (or ↓ ↑)"),
-            ("g / G", "first / last card in the column"),
-            ("H / L", "move the card one column left / right"),
-            ("enter", "open the card: details and the runs that reported it"),
-            ("o", "open the log of the run that last reported the card"),
-            ("n", "new card in Inbox"),
-            ("c", "comment on the card: feedback for you or for Claude"),
-            ("S", "start Claude on the card; moving it into To do does the same"),
-            ("d", "close the card: move it to Done"),
-            ("x", "delete the card (asks first)"),
-            ("/", "filter cards; enter keeps it, esc clears it"),
+            ("j / k", "next / previous ticket (or ↓ ↑)"),
+            ("g / G", "first / last ticket in the column"),
+            ("H / L", "move the ticket one column left / right"),
+            ("enter", "open the ticket: details and the runs that reported it"),
+            ("o", "open the log of the run that last reported the ticket"),
+            ("n", "new ticket in Inbox"),
+            ("c", "comment on the ticket: feedback for you or for Claude"),
+            ("S", "start Claude on the ticket; moving it into To do does the same"),
+            ("d", "close the ticket: move it to Done"),
+            ("x", "delete the ticket (asks first)"),
+            ("/", "filter tickets; enter keeps it, esc clears it"),
             ("P", "show one project, the next, … then all again"),
-            ("r", "reload cards and schedules"),
+            ("r", "reload tickets and schedules"),
             ("v", "run history of every schedule"),
-            ("tab  s", "switch between the cards and the schedules"),
+            ("tab  s", "switch between the tickets and the schedules"),
             ("?", "this help"),
             ("q", "quit"),
         ),
@@ -214,7 +224,7 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("c", "cancel the run that is going on (asks first)"),
             ("v", "its run history"),
             ("e", "change it: ask Claude, see the diff, y applies"),
-            ("esc  tab", "back to the cards"),
+            ("esc  tab", "back to the tickets"),
         ),
     ),
     (
@@ -225,8 +235,8 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("space  b", "page down / up"),
             ("enter  o", "open the run's log"),
             ("R  p", "run now / pause or resume, in a schedule's details"),
-            ("c  S", "comment / start Claude, in a card's details"),
-            ("d  x", "close / delete, in a card's details"),
+            ("c  S", "comment / start Claude, in a ticket's details"),
+            ("d  x", "close / delete, in a ticket's details"),
             ("q  esc", "back"),
         ),
     ),
@@ -247,7 +257,7 @@ class Pager:
     run_id: str = ""
     job: str = ""
     offset: int = 0
-    task_id: int = 0  # a card's details: c and S act on that card
+    task_id: int = 0  # a ticket's details: c and S act on that ticket
     proposal: bool = False  # a drafted schedule change: y applies, n discards
     log: bool = False  # a run's log: refreshed while the run is going
     ask: bool = False  # the conversation with wttr: refreshed while a question is open
@@ -290,11 +300,11 @@ class Board:
     width: int = 80
     height: int = 24
     confirm: Confirm | None = None
-    focus: str = "cards"  # or "schedules"
+    focus: str = "tickets"  # or "schedules"
     sched: int = 0
     history: History | None = None
     project: str = ""  # show only this project; "" shows all
-    comment_on: int = 0  # the card a comment being typed is for
+    comment_on: int = 0  # the ticket a comment being typed is for
     change_job: str = ""  # the schedule a change request being typed is for
     imports: list[str] = field(default_factory=list)  # repos whose wttr.json an answer changed
     comment_counts: dict[int, int] = field(default_factory=dict)
@@ -302,7 +312,7 @@ class Board:
     # -- data ------------------------------------------------------------------------------
 
     def set_tasks(self, tasks: Sequence[Task], select_id: int | None = None) -> None:
-        """Replace the cards, keeping the cursor on the same card where possible."""
+        """Replace the tickets, keeping the cursor on the same ticket where possible."""
         if select_id is None and self.selected is not None:
             select_id = self.selected.id
         self.tasks = list(tasks)
@@ -319,7 +329,7 @@ class Board:
             self.sched = names.index(keep)
         self.sched = max(0, min(self.sched, len(names) - 1))
         if not names and self.focus == "schedules":
-            self.focus = "cards"
+            self.focus = "tickets"
 
     def show_history(self, job: str) -> None:
         if self.history is None or self.history.job != job:
@@ -357,7 +367,7 @@ class Board:
 
     @property
     def schedules(self) -> tuple[Job, ...]:
-        """The schedules shown: those of the chosen project, or all; card runners are not."""
+        """The schedules shown: those of the chosen project, or all; ticket runners are not."""
         return tuple(
             job for job in self.all_jobs if self.in_project(job.project) and not is_runner(job.name)
         )
@@ -365,7 +375,7 @@ class Board:
     def cycle_project(self) -> None:
         names = self.projects
         if not names:
-            self.message = "No projects yet: cards and schedules get one from their folder"
+            self.message = "No projects yet: tickets and schedules get one from their folder"
             return
         order = ["", *names]
         current = order.index(self.project) if self.project in order else 0
@@ -389,7 +399,7 @@ class Board:
 
     @property
     def projects(self) -> list[str]:
-        """Every project the cards and schedules know, sorted."""
+        """Every project the tickets and schedules know, sorted."""
         names = {t.project for t in self.tasks} | {j.project for j in self.all_jobs}
         return sorted(name for name in names if name)
 
@@ -415,8 +425,8 @@ class Board:
 
     @property
     def selected(self) -> Task | None:
-        cards = self.column(self.col)
-        return cards[self.rows[self.col]] if cards else None
+        tickets = self.column(self.col)
+        return tickets[self.rows[self.col]] if tickets else None
 
     def select(self, task_id: int) -> bool:
         for index in range(COLUMNS):
@@ -484,7 +494,7 @@ class Board:
         return layout(pager.sections, self.width) if pager else []
 
     def update_detail(self, task_id: int, sections: list[Section]) -> bool:
-        """New content for the open details of a card, keeping the scroll position."""
+        """New content for the open details of a ticket, keeping the scroll position."""
         pager = self.pager
         if pager is None or not task_id or pager.task_id != task_id:
             return False
@@ -541,8 +551,8 @@ class Board:
     def task(self, task_id: int) -> Task | None:
         return next((t for t in self.tasks if t.id == task_id), None)
 
-    def _card_action(self, task: Task, key: str) -> Effect | None:
-        """c comments; S starts the card runner; d closes (to Done); x deletes (asks)."""
+    def _ticket_action(self, task: Task, key: str) -> Effect | None:
+        """c comments; S starts the ticket runner; d closes (to Done); x deletes (asks)."""
         if key == "c":
             self.mode, self.input, self.comment_on = Mode.COMMENT, "", task.id
             return None
@@ -557,11 +567,11 @@ class Board:
         return self._start(task, ask=True)
 
     def _start(self, task: Task, *, ask: bool) -> Effect | None:
-        """Queue the card for its project's card runner (setting one up first if needed)."""
+        """Queue the ticket for its project's ticket runner (setting one up first if needed)."""
         if task.agent == "working":
             self.message = f"#{task.id} is already being worked on"
             return None
-        worker = worker_job(task.project)
+        worker = worker_job(task.project, self.jobs)
         if not worker:
             self.message = f"#{task.id} has no project, so Claude cannot be started on it"
         elif self.jobs is None or (self.jobs.error and not self.jobs.jobs):
@@ -569,10 +579,10 @@ class Board:
         elif self.jobs.get(worker) is None or self._runner_broken(worker):
             return DraftWorker(task.project, task.id)
         elif not ask:
-            return StartCard(task.id, worker)
+            return StartTicket(task.id, worker)
         else:
             question = f"Start Claude on #{task.id} in {task.project}?"
-            self._ask(question, StartCard(task.id, worker), "Not started")
+            self._ask(question, StartTicket(task.id, worker), "Not started")
         return None
 
     def _runner_broken(self, name: str) -> bool:
@@ -603,9 +613,9 @@ class Board:
         elif key == "G":
             self.sched = max(0, len(jobs) - 1)
         elif key == "esc":
-            self.focus = "cards"
+            self.focus = "tickets"
         elif job is None:
-            self.focus = "cards"
+            self.focus = "tickets"
             self.message = "No schedules"
         elif key == "enter":
             return OpenSchedule(job.name)
@@ -641,7 +651,7 @@ class Board:
             return None
         if key in ("tab", "s"):
             if self.focus == "schedules":
-                self.focus = "cards"
+                self.focus = "tickets"
             elif self.schedules:
                 self.focus = "schedules"
             else:
@@ -651,7 +661,7 @@ class Board:
             if key not in ("q", "?", "r", "/", "n", "h", "l", "left", "right"):
                 return self._schedule_key(key)
             if key not in ("q", "?", "r"):
-                self.focus = "cards"
+                self.focus = "tickets"
         task = self.selected
         if key in ("h", "left"):
             self.col = max(0, self.col - 1)
@@ -668,7 +678,7 @@ class Board:
             self.rows[self.col] = max(0, len(self.column(self.col)) - 1)
         elif key in ("H", "L"):
             if task is None:
-                self.message = "No card selected"
+                self.message = "No ticket selected"
                 return None
             target = self.col + (-1 if key == "H" else 1)
             if not 0 <= target < COLUMNS:
@@ -682,12 +692,12 @@ class Board:
             return Move(task.id, STATUSES[target])
         elif key == "enter":
             if task is None:
-                self.message = "No card selected"
+                self.message = "No ticket selected"
                 return None
             return OpenDetail(task.id)
         elif key == "o":
             if task is None:
-                self.message = "No card selected"
+                self.message = "No ticket selected"
             elif not task.run_id:
                 self.message = f"#{task.id} was not reported by an agentcron run"
             else:
@@ -696,9 +706,9 @@ class Board:
             self.mode, self.input = Mode.NEW, ""
         elif key in ("c", "S", "d", "x"):
             if task is None:
-                self.message = "No card selected"
+                self.message = "No ticket selected"
             else:
-                return self._card_action(task, key)
+                return self._ticket_action(task, key)
         elif key == "/":
             self.mode, self.input = Mode.FILTER, self.filter
         elif key == "?":
@@ -843,14 +853,14 @@ class Board:
         elif key == "e" and pager.job and not pager.proposal:
             self.mode, self.input, self.change_job = Mode.CHANGE, "", pager.job
         elif key in ("c", "S", "d", "x") and pager.task_id:
-            card = self.task(pager.task_id)
-            if card is None:
-                self.message = "That card is gone"
+            ticket = self.task(pager.task_id)
+            if ticket is None:
+                self.message = "That ticket is gone"
                 return None
-            if key == "x":  # the details of a deleted card would be left behind
+            if key == "x":  # the details of a deleted ticket would be left behind
                 self.pagers.pop()
                 self._back()
-            return self._card_action(card, key)
+            return self._ticket_action(ticket, key)
         elif key in ("R", "p") and pager.job:
             job = self.jobs.get(pager.job) if self.jobs else None
             if job is None:

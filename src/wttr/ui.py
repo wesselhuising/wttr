@@ -51,7 +51,7 @@ STYLES = (
     "dim", "bold", "key", "line", "line_on", "ok", "warn", "error", "tag", "sel_tag",
 )  # fmt: skip
 
-# The 256-colour palette: white text on a dark ground, raised cards and one green accent.
+# The 256-colour palette: white text on a dark ground, raised tickets and one green accent.
 # Change ACCENT to taste.
 BASE, RAISED, LINE, TEXT, DIM, ACCENT = 234, 237, 240, 254, 245, 41
 GOOD, WARN, BAD, TAG = 114, 221, 210, 108  # TAG: project names, a muted green

@@ -8,7 +8,7 @@ import pytest
 from wttr.agentcron import Job, JobsResult, Run, RunsResult
 from wttr.board import Board, Mode
 from wttr.page import Row
-from wttr.render import card_meta, parse_time, relative, render
+from wttr.render import parse_time, relative, render, ticket_meta
 from wttr.sanitize import text_width
 
 from helpers import NOW, task
@@ -16,10 +16,10 @@ from helpers import NOW, task
 TASKS = [
     task(1, "修复登录页面的测试用例 that keeps failing", job="shop-ci", project="shop", seen=3),
     task(2, "\x1b[2J\x1b]0;pwned\x07evil\u202e title\x00", run_id="r1"),
-    task(3, "emoji 🚀👨‍👩‍👧 card"),
-    task(4, "todo card", "todo"),
-    task(5, "doing card", "doing"),
-    task(6, "done card", "done"),
+    task(3, "emoji 🚀👨‍👩‍👧 ticket"),
+    task(4, "todo ticket", "todo"),
+    task(5, "doing ticket", "doing"),
+    task(6, "done ticket", "done"),
 ]
 JOBS = JobsResult(
     (
@@ -101,10 +101,10 @@ def test_full_board() -> None:
     assert "evil title" in out and "pwned" not in out
     assert "修复登录" in out
     assert "×3" in out
-    assert "1 open" in out  # shop-ci has one open card
+    assert "1 open" in out  # shop-ci has one open ticket
 
 
-def test_selected_card_is_highlighted() -> None:
+def test_selected_ticket_is_highlighted() -> None:
     rows = render(make(120, 30), NOW)
     selected = [t for row in rows for t, style in row if style == "selected"]
     assert any("修复" in t for t in selected)
@@ -119,12 +119,12 @@ def test_narrow_shows_one_column_with_arrows() -> None:
     assert "‹ To do 1 (2/4) ›" in out
 
 
-def test_small_height_hides_schedules_and_scrolls_cards() -> None:
+def test_small_height_hides_schedules_and_scrolls_tickets() -> None:
     board = make(80, 5)
     board.rows[0] = 2
     out = text(render(board, NOW))
     assert "shop-ci  last" not in out
-    assert "emoji" in out  # the selected third card is scrolled into view
+    assert "emoji" in out  # the selected third ticket is scrolled into view
 
 
 def test_many_schedules_are_summarised() -> None:
@@ -157,12 +157,12 @@ def test_footers() -> None:
     board.input = "abc"
     assert "/abc" in text(render(board, NOW))
     board = make(100, 10, Mode.NEW)
-    assert "New card title:" in text(render(board, NOW))
+    assert "New ticket title:" in text(render(board, NOW))
     board = make(100, 10)
     board.message = "Moved #1"
     assert "Moved #1" in text(render(board, NOW))
-    board.filter = "card"
-    assert "filter “card”" in text(render(board, NOW))
+    board.filter = "ticket"
+    assert "filter “ticket”" in text(render(board, NOW))
 
 
 def test_pager_and_help() -> None:
@@ -171,7 +171,7 @@ def test_pager_and_help() -> None:
     board = make(100, 40)
     board.handle_key("?")
     out = text(render(board, NOW))
-    assert "move the card one column" in out and "╭─ Cards " in out
+    assert "move the ticket one column" in out and "╭─ Tickets " in out
 
 
 def test_parse_time_and_relative() -> None:
@@ -201,8 +201,8 @@ def test_parse_time_and_relative() -> None:
         ("", "", "by hand"),
     ],
 )
-def test_card_meta_drops_the_project_prefix(job: str, project: str, expected: str) -> None:
-    assert card_meta(task(1, "t", job=job, project=project)) == expected
+def test_ticket_meta_drops_the_project_prefix(job: str, project: str, expected: str) -> None:
+    assert ticket_meta(task(1, "t", job=job, project=project)) == expected
 
 
 def test_schedule_focus_highlights_the_schedule() -> None:
@@ -213,7 +213,7 @@ def test_schedule_focus_highlights_the_schedule() -> None:
     picked = [t for row in rows for t, style in row if style == "selected"]
     assert any("blog-seo" in t for t in picked)  # the second schedule
     assert not any("shop-ci" in t for t in picked)
-    assert not any("修复" in t for t in picked)  # the card cursor is not shown
+    assert not any("修复" in t for t in picked)  # the ticket cursor is not shown
     assert "R run now" in text(rows)
 
 
@@ -286,13 +286,13 @@ def test_project_tags_and_filter() -> None:
     )
     rows = render(board, NOW)
     tags = [t.strip() for row in rows for t, style in row if style == "tag" and t.strip()]
-    assert "shop" in tags and "blog" in tags  # schedules (from their folders) and cards
+    assert "shop" in tags and "blog" in tags  # schedules (from their folders) and tickets
     out = text(rows)
     assert "shop  ci" in out  # the tag, then the name without its project prefix
     board.handle_key("P")  # blog
     out = text(render(board, NOW))
     assert "project blog" in out and "seo" in out and "shop  ci" not in out
-    assert "Inbox 0" in out  # no blog cards
+    assert "Inbox 0" in out  # no blog tickets
     board.handle_key("P")  # shop
     out = text(render(board, NOW))
     assert "project shop" in out and "Inbox 1" in out and "seo" not in out
@@ -300,7 +300,7 @@ def test_project_tags_and_filter() -> None:
     assert "project" not in text(render(board, NOW)).splitlines()[0]
 
 
-def test_card_badges_and_comment_count() -> None:
+def test_ticket_badges_and_comment_count() -> None:
     board = Board(width=200, height=30)
     board.set_tasks([task(1, "asks", project="shop"), task(2, "works", "doing", project="shop")])
     board.tasks = [

@@ -14,7 +14,7 @@ any terminal) talks to it over the API. See "Remote use" below.
 
 ## What it owns, and what it does not
 
-- **Owns:** tickets (cards), their comments and agent state, projects, webhook definitions.
+- **Owns:** tickets (tickets), their comments and agent state, projects, webhook definitions.
   Storage stays the SQLite database in `storage.py` (migrations, `BEGIN IMMEDIATE`, busy
   timeout).
 - **Does not own:** schedules and runs. agentcron already has the scheduler and the run
@@ -38,14 +38,14 @@ any terminal) talks to it over the API. See "Remote use" below.
 | Method | Path | What |
 |---|---|---|
 | GET | `/openapi.json` | the spec |
-| GET | `/tasks?status=&project=&job=` | list cards |
+| GET | `/tasks?status=&project=&job=` | list tickets |
 | POST | `/tasks` | add (same dedup as `add`: title + schedule + project while open) |
-| GET | `/tasks/{id}` | one card with comments and sightings |
+| GET | `/tasks/{id}` | one ticket with comments and sightings |
 | PATCH | `/tasks/{id}` | move (`status`), change title/body |
 | DELETE | `/tasks/{id}` | delete |
 | POST | `/tasks/{id}/comments` | add a comment (`author`, `body`) |
-| POST | `/tasks/{id}/start` | queue the card for its project's worker job and start it |
-| POST | `/tasks/claim` | atomically claim the next queued card (what `next` does) |
+| POST | `/tasks/{id}/start` | queue the ticket for its project's worker job and start it |
+| POST | `/tasks/claim` | atomically claim the next queued ticket (what `next` does) |
 | GET | `/projects` | projects with open counts |
 | GET | `/schedules` | `agentcron ls --json`, with project and short name added |
 | GET | `/schedules/{name}` | `agentcron show` |
@@ -68,7 +68,7 @@ and deploy. Rules:
 - A hook is bound to **one existing agentcron job** by name, in
   `$XDG_CONFIG_HOME/wttr/hooks.toml`; it can never carry a prompt. Payloads are
   never passed into a prompt (that would let whoever can send the hook steer Claude).
-  At most the payload is saved as a card body, marked as untrusted, for a person to read.
+  At most the payload is saved as a ticket body, marked as untrusted, for a person to read.
 - Each hook has its own secret; requests must carry an HMAC-SHA256 signature of the body
   (GitHub's `X-Hub-Signature-256` format), compared in constant time. Replays: reject
   timestamps older than 5 minutes when the sender provides one.
@@ -105,7 +105,7 @@ What remote use changes in the design:
   and `GET /runs/{id}/events` streams it (server-sent events) so the transcript updates as
   Claude works, the same as the local live view, without re-fetching the whole log.
 - **Work that touches files runs on the server.** Changing a schedule with `e`, drafting a
-  card runner, and Claude's replies to comments all run there, where the job files, skills
+  ticket runner, and Claude's replies to comments all run there, where the job files, skills
   and repositories are. The TUI only sends the request and shows the diff it gets back;
   `y` posts the approval. (`POST /jobs/{name}/proposals`, `POST /proposals/{id}/apply`.)
 - **The server machine needs** Claude Code logged in once, agentcron's service (`agentcron

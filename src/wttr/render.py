@@ -11,7 +11,7 @@ import datetime as dt
 import re
 
 from .agentcron import ACTIVE_STATES, FAILED_STATES, Job, JobsResult, Run, short_name
-from .board import COLUMNS, WORKER_SUFFIX, Board, Mode, is_runner
+from .board import COLUMNS, Board, Mode, is_runner
 from .page import Row, Segment
 from .page import box as _box
 from .page import row as _row
@@ -23,7 +23,7 @@ GAP = 2  # cells between columns
 HINTS: tuple[tuple[str, str], ...] = (
     ("a", "ask wttr"),
     ("h/l", "column"),
-    ("j/k", "card"),
+    ("j/k", "ticket"),
     ("H/L", "move"),
     ("⏎", "open"),
     ("o", "log"),
@@ -49,10 +49,10 @@ SCHEDULE_HINTS = (
     ("c", "cancel run"),
     ("e", "change"),
     ("v", "runs"),
-    ("tab", "cards"),
+    ("tab", "tickets"),
     ("q", "quit"),
 )
-CARD_PAGER_HINTS = (
+TICKET_PAGER_HINTS = (
     ("j/k", "scroll"),
     ("c", "comment"),
     ("S", "start Claude"),
@@ -139,9 +139,9 @@ def running_for(jobs: JobsResult | None, job: Job, now: dt.datetime) -> str:
 
 
 def job_summary(job: Job, now: dt.datetime, jobs: JobsResult | None = None) -> str:
-    if job.name.endswith(WORKER_SUFFIX) and job.last_state not in ACTIVE_STATES:
+    if is_runner(job.name) and job.last_state not in ACTIVE_STATES:
         last = f"last {job.last_state} · " if job.last_state else ""
-        return f"{last}on demand: runs when you start a card"
+        return f"{last}on demand: runs when you start a ticket"
     if job.paused:
         nxt = "paused"
     else:
@@ -216,13 +216,13 @@ def _schedule_rows(board: Board, width: int, budget: int, now: dt.datetime) -> l
     return rows
 
 
-def card_meta(task: Task) -> str:
-    """Where a card came from, next to its project tag: <project>-<task> shows as <task>."""
+def ticket_meta(task: Task) -> str:
+    """Where a ticket came from, next to its project tag: <project>-<task> shows as <task>."""
     source = short_name(task.job, task.project) if task.job else "by hand"
     return f"{source} ×{task.seen}" if task.seen > 1 else source
 
 
-def _card_lines(
+def _ticket_lines(
     task: Task, on: bool, compact: bool, comments: int = 0, now: dt.datetime | None = None
 ) -> tuple[Row, Row]:
     seen = f" ×{task.seen}" if compact and task.seen > 1 else ""
@@ -235,7 +235,7 @@ def _card_lines(
         info += [(f"{mark} {AGENT_LABELS[task.agent]}", "warn"), (" · ", meta)]
     if task.project:
         info += [(task.project, tag), (" · ", meta)]
-    info.append((card_meta(task), meta))
+    info.append((ticket_meta(task), meta))
     if comments:
         info.append((f" · ✎{comments}", meta))
     if on:
@@ -249,14 +249,14 @@ def _card_lines(
 def _column_rows(
     board: Board, index: int, width: int, height: int, now: dt.datetime | None = None
 ) -> list[Row]:
-    cards = board.column(index)
+    tickets = board.column(index)
     active = index == board.col
     label = STATUS_LABELS[STATUSES[index]]
     rows = [
         _row(
             width,
             (f" {label} ", "active" if active else "heading"),
-            (str(len(cards)), "accent" if active else "dim"),
+            (str(len(tickets)), "accent" if active else "dim"),
         )
     ]
     if height >= 6:
@@ -265,20 +265,20 @@ def _column_rows(
     if body <= 0:
         return rows[:height]
     boxed = width >= 12 and body >= 8
-    card_h = 4 if boxed else 2 if body >= 4 else 1
-    visible = max(1, body // card_h)
-    selected = board.rows[index] if cards else -1
+    ticket_h = 4 if boxed else 2 if body >= 4 else 1
+    visible = max(1, body // ticket_h)
+    selected = board.rows[index] if tickets else -1
     top = max(0, selected - visible + 1)
-    if not cards:
+    if not tickets:
         rows.append(_row(width, (" nothing here", "dim")))
-    for row, task in enumerate(cards[top : top + visible], start=top):
-        on = active and row == selected and board.focus == "cards"
+    for row, task in enumerate(tickets[top : top + visible], start=top):
+        on = active and row == selected and board.focus == "tickets"
         comments = board.comment_counts.get(task.id, 0)
-        title, meta = _card_lines(task, on, card_h == 1, comments, now)
+        title, meta = _ticket_lines(task, on, ticket_h == 1, comments, now)
         if boxed:
             pad_style = "selected" if on else "normal"
             rows += _box(width, "", [[*title, (" ", pad_style)], [*meta, (" ", pad_style)]], on)
-        elif card_h == 2:
+        elif ticket_h == 2:
             rows += [_row(width, *title), _row(width, *meta)]
         else:
             rows.append(_row(width, *title))
@@ -314,7 +314,7 @@ def _board_rows(board: Board, height: int, now: dt.datetime | None = None) -> li
 
 
 def _label(job: Job) -> str:
-    return "card runner" if is_runner(job.name) else job.short
+    return "ticket runner" if is_runner(job.name) else job.short
 
 
 def _running_rows(board: Board, width: int, now: dt.datetime) -> list[Row]:
@@ -411,7 +411,7 @@ def _history_body(board: Board, width: int, height: int, now: dt.datetime) -> li
         return []
     projects = {run.id: board.job_project(run.job) for run in history.runs}
     shorts = {
-        run.id: "card runner" if is_runner(run.job) else short_name(run.job, projects[run.id])
+        run.id: "ticket runner" if is_runner(run.job) else short_name(run.job, projects[run.id])
         for run in history.runs
     }
     names = min(max(8, max(map(text_width, shorts.values()), default=8)), max(8, width // 4))
@@ -494,7 +494,7 @@ def _footer(board: Board) -> Row:
     if board.mode is Mode.FILTER:
         return _row(width, (" /", "key"), (board.input + "▏", "normal"))
     if board.mode is Mode.NEW:
-        return _row(width, (" New card title: ", "key"), (board.input + "▏", "normal"))
+        return _row(width, (" New ticket title: ", "key"), (board.input + "▏", "normal"))
     if board.mode in (Mode.COMMENT, Mode.CHANGE):
         label = f" Comment on #{board.comment_on}: "
         if board.mode is Mode.CHANGE:
@@ -513,7 +513,7 @@ def _footer(board: Board) -> Row:
         if pager is not None and pager.ask:
             return _hints(width, CONVERSATION_HINTS)
         if pager is not None and pager.task_id:
-            return _hints(width, CARD_PAGER_HINTS)
+            return _hints(width, TICKET_PAGER_HINTS)
         if pager is not None and pager.proposal:
             return _hints(width, PROPOSAL_HINTS)
         return _hints(width, JOB_PAGER_HINTS if pager and pager.job else PAGER_HINTS)
@@ -547,7 +547,7 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
                 1
                 for job in board.all_jobs
                 if board.in_project(job.project) and job.last_state in ACTIVE_STATES
-            )  # card runners too, as the rows below show
+            )  # ticket runners too, as the rows below show
             inner = _running_rows(board, width - 2, now)[:3]
             running = _box(width, f"Running now · {busy}" if busy else "Running now", inner)
             running.append(_row(width))
@@ -583,7 +583,7 @@ def _ask_box(board: Board) -> list[Row]:
     body: list[Row] = [[(" ", "normal")]]
     body += [[(" ", "normal"), (line, "normal")] for line in shown]
     body += [[(" ", "normal")]] * (ASK_LINES - len(shown))
-    hint = "About the projects, schedules or cards, or what to change." if not board.input else ""
+    hint = "About the projects, schedules or tickets, or what to change." if not board.input else ""
     body += [[(" ", "normal"), (hint, "dim")]]
     framed = _box(inner + 4, "Ask wttr", body, on=True)
     margin: Row = [(" " * (inner + 4), "normal")]

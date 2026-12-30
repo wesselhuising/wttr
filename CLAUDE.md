@@ -30,7 +30,7 @@ All four checks must pass before a commit. Small commits; never push or add a re
 | `setup.py` | `init` (scan, agent CLI session) and `import` (show, ask, write) | no |
 | `chat.py` | board snapshot for agents; `wttr chat`: interactive agent CLI session | no |
 | `ask.py` | `a`: questions answered by wttr's own never-firing job, wttr-ask | no |
-| `worker.py` | draft or repair a project's card runner from its jobs | no |
+| `worker.py` | draft or repair a project's ticket runner from its jobs | no |
 | `transcript.py` | stream-json run logs → readable sections | no |
 | `render.py` | Board → rows of (text, style) segments | no |
 | `app.py` | Controller: applies Effects to store/agentcron, background calls | no |

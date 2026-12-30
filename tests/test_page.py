@@ -6,7 +6,7 @@ from wttr.page import Section, kv, layout, plain, text_lines
 from wttr.sanitize import text_width
 
 SECTIONS = [
-    Section("Card #1", [[("A title", "title")], [], kv("Folder", "/very/long/path/" * 8)]),
+    Section("Ticket #1", [[("A title", "title")], [], kv("Folder", "/very/long/path/" * 8)]),
     Section("Details", text_lines("\x1b[2Jline one\nline two 修复登录页面")),
     Section("Empty"),
 ]
@@ -25,7 +25,7 @@ def test_every_row_is_exactly_as_wide_as_asked(width: int) -> None:
 
 def test_frames_titles_and_hanging_labels() -> None:
     rows = words(layout(SECTIONS, 40))
-    assert rows[0].startswith("╭─ Card #1 ") and rows[0].endswith("╮")
+    assert rows[0].startswith("╭─ Ticket #1 ") and rows[0].endswith("╮")
     start = next(i for i, r in enumerate(rows) if "Folder" in r)
     folder = rows[start : rows.index(next(r for r in rows if r.startswith("╰")))]
     assert len(folder) > 2  # the long path wraps under its value, not under the label

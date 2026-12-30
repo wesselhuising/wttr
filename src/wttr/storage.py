@@ -47,7 +47,7 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "CREATE UNIQUE INDEX tasks_open_key ON tasks (title, job, project) WHERE status != 'done'",
     ),
     (
-        # Every report of a task, so a card links to all the runs that found it.
+        # Every report of a task, so a ticket links to all the runs that found it.
         """CREATE TABLE sightings (
             id INTEGER PRIMARY KEY,
             task_id INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
@@ -60,12 +60,12 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             SELECT id, job, run_id, updated_at FROM tasks""",
     ),
     (
-        # Who works on a card: '' nobody, queued for the project's worker job, working, or
+        # Who works on a ticket: '' nobody, queued for the project's worker job, working, or
         # waiting for the owner's answer.
         """ALTER TABLE tasks ADD COLUMN agent TEXT NOT NULL DEFAULT ''
             CHECK (agent IN ('', 'queued', 'working', 'waiting'))""",
         "CREATE INDEX tasks_by_agent ON tasks (agent, project, updated_at)",
-        # The conversation on a card: the owner's feedback and the agent's replies.
+        # The conversation on a ticket: the owner's feedback and the agent's replies.
         """CREATE TABLE comments (
             id INTEGER PRIMARY KEY,
             task_id INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
@@ -347,7 +347,7 @@ class Store:
         status: str | None = None,
         agent: str | None = None,
     ) -> Task:
-        """Add a comment, and optionally move the card or change who works on it."""
+        """Add a comment, and optionally move the ticket or change who works on it."""
         body = clean_text(body).strip()[:MAX_COMMENT]
         if not body:
             raise StoreError("the comment is empty")
@@ -367,7 +367,7 @@ class Store:
             return self._require(task_id)
 
     def start(self, task_id: int) -> Task:
-        """Queue the card for its project's worker job: it moves to To do."""
+        """Queue the ticket for its project's worker job: it moves to To do."""
         with self._tx():
             task = self._require(task_id)
             if task.agent == "working":
@@ -433,12 +433,12 @@ class Store:
         return int(row.fetchone()[0])
 
     def queued_projects(self) -> set[str]:
-        """Projects with cards waiting for their card runner."""
+        """Projects with tickets waiting for their ticket runner."""
         rows = self._db.execute("SELECT DISTINCT project FROM tasks WHERE agent = 'queued'")
         return {str(r["project"]) for r in rows if r["project"]}
 
     def claim(self, *, project: str | None = None, job: str = "", run_id: str = "") -> Task | None:
-        """Give the oldest queued card to a worker run: it moves to Doing. None if none."""
+        """Give the oldest queued ticket to a worker run: it moves to Doing. None if none."""
         now = self._clock()
         with self._tx():
             sql = "SELECT id FROM tasks WHERE agent = 'queued'"
@@ -515,7 +515,7 @@ class Store:
             if task is None:
                 raise NotFoundError(f"no task #{task_id}")
             if task.status != status:
-                # Moving a card by hand takes it away from the worker.
+                # Moving a ticket by hand takes it away from the worker.
                 self._set(task_id, status, "", self._clock())
             return self._require(task_id)
 

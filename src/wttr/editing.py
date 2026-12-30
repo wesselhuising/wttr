@@ -86,8 +86,8 @@ class Proposal:
     changes: list[FileChange] = field(default_factory=list)
     explanation: str = ""
     error: str = ""
-    runner: bool = False  # a card runner: make sure it is not paused once written
-    then_start: int = 0  # the card to start once the runner exists
+    runner: bool = False  # a ticket runner: make sure it is not paused once written
+    then_start: int = 0  # the ticket to start once the runner exists
 
     @property
     def touches_permissions(self) -> bool:

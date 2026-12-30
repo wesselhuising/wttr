@@ -32,7 +32,7 @@ from wttr.board import (
     Refresh,
     RunJob,
     SetPaused,
-    StartCard,
+    StartTicket,
 )
 
 from helpers import task
@@ -114,10 +114,10 @@ def test_H_and_L_return_moves(board: Board) -> None:
     assert board.handle_key("L") == Move(5, "done")
     board.col = 3
     assert board.handle_key("L") is None
-    assert board.message == "No card selected"
+    assert board.message == "No ticket selected"
 
 
-def test_cursor_follows_moved_card(board: Board) -> None:
+def test_cursor_follows_moved_ticket(board: Board) -> None:
     moved = [t if t.id != 1 else task(1, "first inbox", "todo") for t in board.tasks]
     board.set_tasks(moved, select_id=1)
     assert (board.col, sel(board)) == (1, 1)
@@ -149,7 +149,7 @@ def test_o_opens_log_only_with_a_run(board: Board) -> None:
     assert board.handle_key("o") is None
 
 
-def test_n_creates_a_card(board: Board) -> None:
+def test_n_creates_a_ticket(board: Board) -> None:
     press(board, "n")
     assert board.mode is Mode.NEW
     press(board, *"Fix q", "backspace", *"it")  # q and h etc. are text here, not commands
@@ -182,14 +182,14 @@ def test_x_asks_before_delete(board: Board) -> None:
 
 
 @pytest.mark.parametrize("key", ["n", "N", "esc", "enter", "x", "q"])
-def test_anything_but_y_keeps_the_card(board: Board, key: str) -> None:
+def test_anything_but_y_keeps_the_ticket(board: Board, key: str) -> None:
     press(board, "x")
     assert board.handle_key(key) is None
     assert board.message == "Not deleted"
     assert board.mode is Mode.NORMAL
 
 
-def test_x_without_card(board: Board) -> None:
+def test_x_without_ticket(board: Board) -> None:
     board.col = 3
     press(board, "x")
     assert board.mode is Mode.NORMAL
@@ -221,7 +221,7 @@ def test_filter_by_id_and_case(board: Board) -> None:
     assert sel(board) == 3
 
 
-def test_filter_keeps_selected_card(board: Board) -> None:
+def test_filter_keeps_selected_ticket(board: Board) -> None:
     press(board, "G", "/", *"inbox")
     assert sel(board) == 3
 
@@ -230,7 +230,7 @@ def test_help(board: Board) -> None:
     press(board, "?")
     assert board.mode is Mode.PAGER and board.pager is not None
     assert board.pager.title == "Keys"
-    assert [s.title for s in board.pager.sections[:2]] == ["Chat", "Cards"]
+    assert [s.title for s in board.pager.sections[:2]] == ["Chat", "Tickets"]
     assert board.handle_key("q") is None  # q closes help, it does not quit
     assert board.mode is Mode.NORMAL
 
@@ -325,15 +325,15 @@ def test_tab_switches_to_schedules_and_back(sboard: Board, key: str) -> None:
     press(sboard, "k", "g")
     assert sboard.sched == 0
     press(sboard, "G", key)
-    assert sboard.focus == "cards" and sboard.sched == 3
-    assert sel(sboard) == 1  # the card cursor did not move
+    assert sboard.focus == "tickets" and sboard.sched == 3
+    assert sel(sboard) == 1  # the ticket cursor did not move
     press(sboard, key, "esc")
-    assert sboard.focus == "cards"
+    assert sboard.focus == "tickets"
 
 
 def test_no_schedules_no_focus(board: Board) -> None:
     press(board, "tab")
-    assert board.focus == "cards" and board.message == "No schedules to choose from"
+    assert board.focus == "tickets" and board.message == "No schedules to choose from"
 
 
 def test_schedule_actions(sboard: Board) -> None:
@@ -362,13 +362,13 @@ def test_schedule_actions(sboard: Board) -> None:
     assert sboard.mode is Mode.NORMAL and "not started yet" in sboard.message
 
 
-def test_card_keys_from_schedules(sboard: Board) -> None:
+def test_ticket_keys_from_schedules(sboard: Board) -> None:
     press(sboard, "tab")
     assert sboard.handle_key("q") == Quit()
     press(sboard, "l")
-    assert sboard.focus == "cards" and sboard.col == 1
+    assert sboard.focus == "tickets" and sboard.col == 1
     press(sboard, "tab", "n")
-    assert sboard.focus == "cards" and sboard.mode is Mode.NEW
+    assert sboard.focus == "tickets" and sboard.mode is Mode.NEW
 
 
 def test_schedule_cursor_follows_the_name(sboard: Board) -> None:
@@ -376,7 +376,7 @@ def test_schedule_cursor_follows_the_name(sboard: Board) -> None:
     sboard.set_jobs(JobsResult((Job("aaa"), *JOBS.jobs)))
     assert sboard.selected_job is not None and sboard.selected_job.name == "beta"
     sboard.set_jobs(JobsResult(error="gone"))
-    assert sboard.focus == "cards" and sboard.selected_job is None
+    assert sboard.focus == "tickets" and sboard.selected_job is None
 
 
 def test_run_and_pause_from_schedule_details(sboard: Board) -> None:
@@ -386,7 +386,7 @@ def test_run_and_pause_from_schedule_details(sboard: Board) -> None:
     assert sboard.mode is Mode.CONFIRM
     assert sboard.handle_key("y") == RunJob("alpha")
     assert sboard.mode is Mode.PAGER  # back in the details
-    sboard.open_pager("card", ["x"])
+    sboard.open_pager("ticket", ["x"])
     assert sboard.handle_key("R") is None and sboard.mode is Mode.PAGER
 
 
@@ -427,7 +427,7 @@ def test_empty_history(sboard: Board) -> None:
     assert sboard.message == "No run selected"
 
 
-def test_P_cycles_projects_across_cards_schedules_and_runs() -> None:
+def test_P_cycles_projects_across_tickets_schedules_and_runs() -> None:
     board = Board()
     board.set_tasks([task(1, "a", project="shop"), task(2, "b", project="blog"), task(3, "c")])
     board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"), Job("blog-seo", repo="/y/blog"))))
@@ -458,7 +458,7 @@ def test_job_project_and_short_name() -> None:
     assert Job("shop-", repo="/src/shop").short == "shop-"
 
 
-def test_c_comments_on_a_card(board: Board) -> None:
+def test_c_comments_on_a_ticket(board: Board) -> None:
     press(board, "c", *"use v2", "backspace", "3")
     assert board.mode is Mode.COMMENT and board.input == "use v3"
     assert board.handle_key("enter") == AddComment(1, "use v3")
@@ -471,28 +471,28 @@ def test_c_comments_on_a_card(board: Board) -> None:
 
 def test_S_starts_claude_and_sets_up_the_runner_first(board: Board) -> None:
     press(board, "S")
-    assert "has no project" in board.message  # card 1 has none
+    assert "has no project" in board.message  # ticket 1 has none
     board.set_tasks([task(1, "a", project="shop"), task(2, "b", project="shop")])
     press(board, "S")
     assert board.message == "agentcron is not answering, so Claude cannot be started"
     board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"),)))
     assert board.handle_key("S") == DraftWorker("shop", 1)  # no runner yet: draft one
-    paused = Job("shop-cards", repo="/x/shop", paused=True)
+    paused = Job("shop-tickets", repo="/x/shop", paused=True)
     board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"), paused)))
     assert board.handle_key("S") == DraftWorker("shop", 1)  # paused runners never run: fix
-    runner = Job("shop-cards", repo="/x/shop")  # never fires: no next_fire
+    runner = Job("shop-tickets", repo="/x/shop")  # never fires: no next_fire
     board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"), runner)))
     assert [j.name for j in board.schedules] == ["shop-ci"]  # the runner is not a schedule
     press(board, "S")
     assert board.confirm is not None and board.confirm.question == "Start Claude on #1 in shop?"
-    assert board.handle_key("y") == StartCard(1, "shop-cards")
+    assert board.handle_key("y") == StartTicket(1, "shop-tickets")
     board.tasks = [dataclasses.replace(board.tasks[0], agent="working")]
     press(board, "S")
     assert board.message == "#1 is already being worked on"
 
 
-def test_c_and_S_from_a_cards_details(board: Board) -> None:
-    board.open_pager("Card #2", ["x"], task_id=2)
+def test_c_and_S_from_a_tickets_details(board: Board) -> None:
+    board.open_pager("Ticket #2", ["x"], task_id=2)
     press(board, "c", *"ok", "enter")
     assert board.mode is Mode.PAGER  # back in the details after the comment
     board.open_pager("log", ["x"])
@@ -513,7 +513,7 @@ def test_e_asks_for_a_schedule_change_and_y_applies(sboard: Board) -> None:
     assert sboard.mode is Mode.PAGER and sboard.message == "Cancelled"
 
 
-def test_moving_into_todo_queues_the_card_for_claude(board: Board) -> None:
+def test_moving_into_todo_queues_the_ticket_for_claude(board: Board) -> None:
     board.set_tasks(
         [task(1, "a", project="shop"), task(2, "b"), task(3, "c", "doing", project="shop")]
     )
@@ -521,8 +521,10 @@ def test_moving_into_todo_queues_the_card_for_claude(board: Board) -> None:
     assert board.mode is Mode.NORMAL  # without agentcron it is only a move
     board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"),)))
     assert board.handle_key("L") == DraftWorker("shop", 1)  # no runner yet: set one up
-    board.set_jobs(JobsResult((Job("shop-ci", repo="/x/shop"), Job("shop-cards", repo="/x/shop"))))
-    assert board.handle_key("L") == StartCard(1, "shop-cards")  # no question: the move is it
+    board.set_jobs(
+        JobsResult((Job("shop-ci", repo="/x/shop"), Job("shop-tickets", repo="/x/shop")))
+    )
+    assert board.handle_key("L") == StartTicket(1, "shop-tickets")  # no question: the move is it
     press(board, "j")
     assert board.handle_key("L") == Move(2, "todo")  # no project: nobody to take it
     board.tasks = [dataclasses.replace(board.tasks[2], agent="working")]
@@ -567,3 +569,13 @@ def test_conversation_keys(board: Board) -> None:
     press(board, "a")
     assert board.mode is Mode.ASK
     assert press(board, "up") == [None] and board.mode is Mode.PAGER  # already showing it
+
+
+def test_a_runner_with_the_old_name_still_runs_tickets() -> None:
+    from wttr.board import is_runner, worker_job
+
+    old = JobsResult((Job("shop-cards"),))
+    assert worker_job("shop", old) == "shop-cards" and is_runner("shop-cards")
+    both = JobsResult((Job("shop-cards"), Job("shop-tickets")))
+    assert worker_job("shop", both) == "shop-tickets" == worker_job("shop")
+    assert worker_job("") == ""
