@@ -315,3 +315,13 @@ def test_card_badges_and_comment_count() -> None:
     board.input = "x" * 500
     footer = text(render(board, NOW)).splitlines()[-1]
     assert footer.startswith(" Comment on #1: ") and footer.rstrip().endswith("x▏")
+
+
+def test_the_question_box_sits_over_the_board() -> None:
+    b = Board()
+    b.set_size(100, 30)
+    b.mode, b.input = Mode.ASK, "why did pulse fail?"
+    rows = ["".join(text for text, _ in row) for row in render(b, NOW)]
+    box = [r for r in rows if "Ask wttr" in r or "why did pulse fail?▏" in r]
+    assert len(box) == 2 and box[0].index("╭") == box[1].index("│")
+    assert "⏎ ask" in rows[-1] and "esc close" in rows[-1]

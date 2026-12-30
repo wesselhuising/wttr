@@ -15,7 +15,7 @@ from typing import Union
 
 from .agentcron import ACTIVE_STATES, Job, JobsResult, Run, RunsResult
 from .page import KEY_WIDTH, Row, Section, layout, plain
-from .storage import MAX_COMMENT, MAX_TITLE, STATUS_LABELS, STATUSES, Task
+from .storage import MAX_COMMENT, MAX_QUESTION, MAX_TITLE, STATUS_LABELS, STATUSES, Task
 
 WORKER_SUFFIX = "-cards"
 
@@ -42,6 +42,7 @@ class Mode(enum.Enum):
     RUNS = "runs"
     COMMENT = "comment"
     CHANGE = "change"
+    ASK = "ask"  # the question box (a)
 
 
 @dataclass(frozen=True)
@@ -131,8 +132,20 @@ class DraftWorker:
 
 
 @dataclass(frozen=True)
-class OpenChat:
-    """Hand the terminal to an agent session that knows the board (key a)."""
+class AskQuestion:
+    """Queue a question for wttr's own job and show the conversation."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class OpenAsk:
+    """Show the conversation with wttr."""
+
+
+@dataclass(frozen=True)
+class ImportChanges:
+    """Import the wttr.json changes the last answer made (y in the conversation)."""
 
 
 @dataclass(frozen=True)
@@ -142,8 +155,8 @@ class OpenRuns:
 
 Effect = Union[
     Quit, Refresh, Move, Delete, Create, OpenDetail, OpenLog, OpenSchedule, RunJob, SetPaused,
-    CancelRun, OpenRuns, OpenChat, AddComment, StartCard, ProposeChange, ApplyChange,
-    DraftWorker,
+    CancelRun, OpenRuns, AskQuestion, OpenAsk, ImportChanges, AddComment, StartCard,
+    ProposeChange, ApplyChange, DraftWorker,
 ]  # fmt: skip
 
 
@@ -237,6 +250,7 @@ class Pager:
     task_id: int = 0  # a card's details: c and S act on that card
     proposal: bool = False  # a drafted schedule change: y applies, n discards
     log: bool = False  # a run's log: refreshed while the run is going
+    ask: bool = False  # the conversation with wttr: refreshed while a question is open
     live: bool = False
     follow: bool = False  # stay at the bottom as new lines arrive
 
@@ -282,6 +296,7 @@ class Board:
     project: str = ""  # show only this project; "" shows all
     comment_on: int = 0  # the card a comment being typed is for
     change_job: str = ""  # the schedule a change request being typed is for
+    imports: list[str] = field(default_factory=list)  # repos whose wttr.json an answer changed
     comment_counts: dict[int, int] = field(default_factory=dict)
 
     # -- data ------------------------------------------------------------------------------
@@ -428,6 +443,7 @@ class Board:
         live: bool = False,
         task_id: int = 0,
         proposal: bool = False,
+        ask: bool = False,
     ) -> None:
         """Open a page over the board; plain lines get one frame titled Output."""
         if content and all(isinstance(item, Section) for item in content):
@@ -443,10 +459,11 @@ class Board:
             proposal=proposal,
             log=log,
             live=live,
-            follow=live,
+            ask=ask,
+            follow=live or ask,
         )
         self.pagers.append(pager)
-        if live:
+        if live or ask:
             self._scroll(0, to=len(self.pager_lines()))
         self.mode = Mode.PAGER
 
@@ -484,6 +501,16 @@ class Board:
         self._scroll(0, to=len(self.pager_lines()) if pager.follow else None)
         return True
 
+    def update_conversation(self, sections: list[Section], run_id: str) -> bool:
+        """New content for the open conversation with wttr, following the end."""
+        pager = next((p for p in reversed(self.pagers) if p.ask), None)
+        if pager is None:
+            return False
+        pager.sections, pager.run_id = sections, run_id
+        if pager is self.pager:
+            self._scroll(0, to=len(self.pager_lines()) if pager.follow else None)
+        return True
+
     def _scroll(self, delta: int, *, to: int | None = None) -> None:
         pager = self.pager
         if pager is None:
@@ -507,6 +534,7 @@ class Board:
             Mode.RUNS: self._runs_key,
             Mode.COMMENT: self._comment_key,
             Mode.CHANGE: self._change_key,
+            Mode.ASK: self._ask_key,
         }[self.mode]
         return handler(key)
 
@@ -609,7 +637,8 @@ class Board:
             self.cycle_project()
             return None
         if key == "a":
-            return OpenChat()
+            self.mode, self.input = Mode.ASK, ""
+            return None
         if key in ("tab", "s"):
             if self.focus == "schedules":
                 self.focus = "cards"
@@ -692,6 +721,24 @@ class Board:
             self.input = self.input[:-1]
         elif len(key) == 1 and key.isprintable() and len(self.input) < limit:
             self.input += key
+
+    def _ask_key(self, key: str) -> Effect | None:
+        """The question box: enter asks, esc closes, ↑ shows the conversation."""
+        if key == "enter":
+            self._back()
+            text = self.input.strip()
+            if text:
+                return AskQuestion(text)
+            self.message = "Nothing asked"
+        elif key == "esc":
+            self._back()
+        elif key == "up":
+            self._back()
+            if not (self.pager and self.pager.ask):
+                return OpenAsk()
+        else:
+            self._edit(key, MAX_QUESTION)
+        return None
 
     def _change_key(self, key: str) -> Effect | None:
         if key == "enter":
@@ -786,6 +833,13 @@ class Board:
             self.pagers.pop()
             self._back()
             self.message = "Discarded: nothing was changed"
+        elif pager.ask and key == "a":
+            self.mode, self.input = Mode.ASK, ""
+        elif pager.ask and key in ("y", "Y"):
+            if not self.imports:
+                self.message = "No changes waiting to be imported"
+                return None
+            return ImportChanges()
         elif key == "e" and pager.job and not pager.proposal:
             self.mode, self.input, self.change_job = Mode.CHANGE, "", pager.job
         elif key in ("c", "S", "d", "x") and pager.task_id:

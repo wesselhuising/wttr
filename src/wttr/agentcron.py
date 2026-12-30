@@ -319,7 +319,7 @@ class Client:
         # add --dry-run refuses names that exist; its output does not contain the name.
         argv = [
             "add", "wttr-draft", "--dry-run", f"--runner={runner}", f"--schedule={schedule}",
-            f"--repo={repo}", f"--prompt={prompt}", f"--timeout={timeout}",
+            *([f"--repo={repo}"] if repo else []), f"--prompt={prompt}", f"--timeout={timeout}",
             f"--catchup={catchup}", "--no-memory", *(f"--arg={arg}" for arg in args),
             *(f"--command={part}" for part in command),
         ]  # fmt: skip

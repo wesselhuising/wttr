@@ -56,6 +56,15 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("path", nargs="?", default="", help="a folder in the repo (default: here)")
     init.add_argument("--harness", choices=["claude", "codex", "opencode", "gemini"])
     init.add_argument("--no-agent", action="store_true", help="only draft the file and import")
+    ask = sub.add_parser(
+        "ask",
+        help="ask wttr a question (a in the board); --next is for the wttr-ask job",
+        description="Queue a question for wttr's own job (wttr-ask, which never fires on its "
+        "own) and start it; the answer shows in the board (a). The job itself runs "
+        "'wttr ask --next' to claim the question and see the board's state.",
+    )
+    ask.add_argument("question", nargs="?", default="")
+    ask.add_argument("--next", action="store_true", help="claim the oldest queued question")
     chat = sub.add_parser(
         "chat",
         help="ask wttr: an agent session that knows the board (a in the board)",
@@ -293,6 +302,35 @@ def cmd_rm(args: argparse.Namespace, store: Store) -> int:
     return 0
 
 
+def cmd_ask(args: argparse.Namespace, store: Store) -> int:
+    import datetime as dt
+
+    from .agentcron import Client
+    from .ask import JOB, next_text
+
+    client = Client()
+    if args.next:
+        question = store.claim_question(os.environ.get("AGENTCRON_RUN_ID", ""))
+        if question is None:
+            print("No questions waiting.")
+            return 0
+        now = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M, UTC%z")
+        text = next_text(store.tasks(), client.list_jobs(), store.questions(), question, now)
+        sys.stdout.write(text)
+        return 0
+    if not args.question.strip():
+        print(f"{PROG}: say what you want to ask, or use --next", file=sys.stderr)
+        return 2
+    question = store.ask(args.question)
+    started = client.run_now(JOB)
+    if started.error:
+        print(f"Asked #{question.id}, but {JOB} did not start ({clean_line(started.error)}).")
+        print("Press a in the board once to set it up.")
+        return 1
+    print(f"Asked #{question.id}; the answer shows in the board (a).")
+    return 0
+
+
 def cmd_chat(args: argparse.Namespace, store: Store) -> int:
     import datetime as dt
     import subprocess
@@ -323,6 +361,7 @@ def cmd_chat(args: argparse.Namespace, store: Store) -> int:
 
 
 COMMANDS: dict[str, Callable[[argparse.Namespace, Store], int]] = {
+    "ask": cmd_ask,
     "chat": cmd_chat,
     "add": cmd_add,
     "list": cmd_list,

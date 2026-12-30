@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
-import os
+import io
+import json
 import time
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Callable
 
 from .agentcron import (
     ACTIVE_STATES,
+    FAILED_STATES,
     NO_OUTPUT,
     ActionResult,
     Client,
@@ -26,17 +29,25 @@ from .agentcron import (
     RunsResult,
     project_of,
 )
+from .ask import JOB as ASK_JOB
+from .ask import PROMPT as ASK_PROMPT
+from .ask import TIMEOUT as ASK_TIMEOUT
+from .ask import args as ask_args
+from .ask import conversation as ask_page
+from .ask import final_answer, job_change, merged_mcp, runner_ready
 from .board import (
     AddComment,
     ApplyChange,
+    AskQuestion,
     Board,
     CancelRun,
     Create,
     Delete,
     DraftWorker,
     Effect,
+    ImportChanges,
     Move,
-    OpenChat,
+    OpenAsk,
     OpenDetail,
     OpenLog,
     OpenRuns,
@@ -49,11 +60,16 @@ from .board import (
     StartCard,
     worker_job,
 )
-from .chat import Session, context, session, start_dir
+from .chat import project_dirs
 from .editing import Proposal, proposal_page, propose
 from .editing import apply as apply_proposal
+from .editing import config_dir as agentcron_config_dir
+from .manifest import FILE as MANIFEST
+from .manifest import PLACEHOLDER
 from .page import Line, Section, kv, text_lines
+from .paths import config_dir as wttr_config_dir
 from .render import parse_time, relative, run_style, short_time, span, took
+from .setup import installed_mcp, run_import, write_private
 from .storage import AGENT_LABELS, OWNER, STATUS_LABELS, Comment, Sighting, Store, StoreError, Task
 from .transcript import transcript
 from .worker import draft_worker, repair_runner
@@ -236,7 +252,6 @@ class Controller:
         editor: Callable[[str, str], Proposal] = propose,
         drafter: Callable[[str, list[str]], Proposal] = draft_worker,
         repairer: Callable[[str, bool], Proposal] = repair_runner,
-        chat_harness: str = "",
     ) -> None:
         self.store = store
         self.client = client
@@ -255,33 +270,150 @@ class Controller:
         self._repairer = repairer
         self._kicked: dict[str, float] = {}
         self._proposal: Proposal | None = None
-        self.chat: Session | None = None  # set by a; ui.py runs it in the terminal
-        self._chat_harness = chat_harness
+        self._ask_at, self._ask_out = clock(), False
+        self._imports_text = ""
         self.reload()
 
-    def open_chat(self) -> None:
-        """Get the chat session ready; ui.py hands it the terminal and calls chat_done."""
+    # -- ask wttr ---------------------------------------------------------------------------
+
+    def open_conversation(self) -> None:
         board = self.board
-        text = context(
-            self.store.tasks(),
-            board.jobs,
-            project=board.project,
-            now=self._now().astimezone().strftime("%Y-%m-%d %H:%M, UTC%z"),
-        )
-        cwd = start_dir(board.project, board.jobs, os.getcwd())
-        dirs = [job.repo for job in board.jobs.jobs] if board.jobs else []
-        chat = session(
-            text, cwd=cwd, dirs=[d for d in dirs if os.path.isdir(d)], wanted=self._chat_harness
-        )
-        if chat is None:
-            board.message = "No agent CLI found: install claude, codex or opencode to ask wttr"
-            return
-        self.chat = chat
+        if not (board.pager and board.pager.ask):
+            board.open_pager("Ask wttr", self._conversation(None), ask=True)
+        self._ask_at = self._clock() - LIVE_EVERY  # refresh at the next tick
 
-    def chat_done(self, error: str = "") -> None:
-        self.chat = None
-        self.board.message = error or "Back from the chat"
-        self.reload()
+    def _conversation(self, live: list[Section] | None) -> list[Section]:
+        return ask_page(self.store.questions(), live, self._imports_text, short_time)
+
+    def _draft_ask(self, jobs: JobsResult | None) -> Proposal:
+        """wttr-ask's job file as it should be now (projects and MCP servers change)."""
+        servers: dict[str, Any] = {}
+        names: list[str] = []
+        for folder in project_dirs(jobs).values():
+            found, every = installed_mcp(Path(folder), Path.home())
+            servers.update(found)
+            names += every
+        mcp_path = ""
+        if servers:
+            path = wttr_config_dir() / "mcp" / f"{ASK_JOB}.json"
+            write_private(path, json.dumps(merged_mcp([servers]), indent=2) + "\n")
+            mcp_path = str(path)
+        text, error = self.client.draft_job(
+            ASK_JOB, schedule=PLACEHOLDER, prompt=ASK_PROMPT, repo="", timeout=ASK_TIMEOUT,
+            catchup="none", args=ask_args(jobs, mcp_path, dict.fromkeys(names)),
+        )  # fmt: skip
+        return job_change(text, error, agentcron_config_dir() / "jobs")
+
+    def _ask_job_drafted(self, proposal: Proposal) -> None:
+        board = self.board
+        if proposal.error:
+            board.message = f"{ASK_JOB} could not be made: {proposal.error}"
+            return
+        job = board.jobs.get(ASK_JOB) if board.jobs else None
+        if proposal.changes:
+            self._proposal_done(proposal)
+            board.message = (
+                f"wttr answers with its own job, {ASK_JOB}: y sets it up and asks"
+                if job is None
+                else f"{ASK_JOB} needs updating first: y updates it and asks"
+            )
+            return
+        if job is not None and not runner_ready(job):
+            self._submit(lambda: self._apply(proposal), self._applied)
+            return
+        self._kick_ask()
+
+    def _kick_ask(self) -> None:
+        job = self.board.jobs.get(ASK_JOB) if self.board.jobs else None
+        if job is not None and job.last_state in ACTIVE_STATES:
+            self.board.message = f"{ASK_JOB} is answering; your question is next"
+            return
+        self._kicked[ASK_JOB] = self._clock()
+        self._submit(lambda: self.client.run_now(ASK_JOB), self._ask_started)
+
+    def _ask_started(self, result: ActionResult) -> None:
+        self.board.message = result.error or "wttr is on it"
+        self.request_jobs(force=True)
+
+    def _check_questions(self) -> None:
+        """Follow the question being answered; keep the answer when its run ends."""
+        self._ask_at, self._ask_out = self._clock(), True
+        questions = self.store.questions()
+        current = next((q for q in questions if q.state == "answering" and q.run_id), None)
+        if current is None:
+            self._ask_out = False
+            self.board.update_conversation(self._conversation(None), "")
+            self._continue_questions(questions)
+            return
+        run_id, question_id = current.run_id, current.id
+
+        def done(result: LogResult) -> None:
+            self._ask_out = False
+            live = self._is_live(run_id)
+            answer = final_answer(result.text) if not result.error else ""
+            job = self.board.jobs.get(ASK_JOB) if self.board.jobs else None
+            ended = (
+                job is not None
+                and job.last_run_id == run_id
+                and (job.last_state in FAILED_STATES or job.last_state == "succeeded")
+            )
+            if answer and not live:
+                self.store.answer_question(question_id, answer)
+                self._submit(lambda: self._pending_imports(job_dirs), self._imports_found)
+            elif ended and not live:
+                note = f"The run ended without an answer ({job.last_state if job else '?'})."
+                self.store.answer_question(question_id, note + " o opens its log.", failed=True)
+            sections = transcript(result.text, live) if result.text else None
+            self.board.update_conversation(self._conversation(sections), run_id)
+
+        job_dirs = list(project_dirs(self.board.jobs).values())
+        self._submit(lambda: self.client.logs(run_id), done)
+
+    def _continue_questions(self, questions: list[Any]) -> None:
+        """Start wttr-ask again while questions wait (asked while it was finishing)."""
+        if not any(q.state == "queued" for q in questions):
+            return
+        job = self.board.jobs.get(ASK_JOB) if self.board.jobs else None
+        if not runner_ready(job) or job is None or job.last_state in ACTIVE_STATES:
+            return
+        if self._clock() - self._kicked.get(ASK_JOB, -KICK_AGAIN) >= KICK_AGAIN:
+            self._kick_ask()
+
+    def _pending_imports(self, folders: list[str]) -> tuple[list[str], str]:
+        """Projects whose wttr.json no longer matches their jobs, with the plans."""
+        repos, notes = [], []
+        for folder in folders:
+            if not (Path(folder) / MANIFEST).is_file():
+                continue
+            out = io.StringIO()
+            run_import(Path(folder), check=True, client=self.client, out=out)
+            text = out.getvalue()
+            if "to write" in text or "Nothing written" in text:
+                repos.append(folder)
+                notes.append(f"{folder}:\n{text.strip()}")
+        return repos, "\n\n".join(notes)
+
+    def _imports_found(self, found: tuple[list[str], str]) -> None:
+        self.board.imports, self._imports_text = found
+        if self.board.imports:
+            self.board.message = "The answer changed wttr.json: y in the conversation imports it"
+        self.board.update_conversation(self._conversation(None), "")
+
+    def _import(self, repos: list[str]) -> str:
+        results = []
+        for folder in repos:
+            out = io.StringIO()
+            code = run_import(
+                Path(folder), check=False, client=self.client, ask=lambda _: "y", out=out
+            )
+            name = Path(folder).name
+            results.append(f"{name}: {'imported' if code == 0 else 'failed, see wttr import'}")
+        return "; ".join(results)
+
+    def _imported(self, message: str) -> None:
+        self.board.imports, self._imports_text = [], ""
+        self.board.message = message
+        self.board.update_conversation(self._conversation(None), "")
         self.request_jobs(force=True)
 
     def close(self) -> None:
@@ -307,6 +439,12 @@ class Controller:
             self.reload()
         if now - self._jobs_at >= self._jobs_interval():
             self.request_jobs()
+        if (
+            (not self._ask_out or now - self._ask_at > 30)
+            and now - self._ask_at >= LIVE_EVERY
+            and (self.store.open_questions() or (self.board.pager and self.board.pager.ask))
+        ):
+            self._check_questions()
         pager = self.board.pager
         if (
             pager is not None
@@ -463,8 +601,9 @@ class Controller:
         message = apply_proposal(proposal, check)
         if proposal.runner and (message.startswith("Changed") or not proposal.changes):
             resumed = self.client.set_paused(proposal.job, False)
+            what = "you ask wttr" if proposal.job == ASK_JOB else "you start a card"
             message = (
-                f"Set up {proposal.job}: it runs only when you start a card"
+                f"Set up {proposal.job}: it runs only when {what}"
                 if not resumed.error
                 else f"Wrote {proposal.job}, but resuming it failed: {resumed.error}"
             )
@@ -488,6 +627,9 @@ class Controller:
             self.request_jobs(force=True)
             if proposal.runner:
                 board.message = message
+                if proposal.job == ASK_JOB and message.startswith("Set up"):
+                    self.open_conversation()
+                    self._kick_ask()
                 if proposal.then_start and message.startswith("Set up"):
                     self.apply(StartCard(proposal.then_start, proposal.job))
                 return
@@ -633,8 +775,18 @@ class Controller:
                 return
             board.message = f"Applying the change to {effect.job}…"
             self._submit(lambda: self._apply(proposal), self._applied)
-        elif isinstance(effect, OpenChat):
-            self.open_chat()
+        elif isinstance(effect, AskQuestion):
+            question = self.store.ask(effect.text)
+            self.open_conversation()
+            board.message = f"Asked #{question.id}"
+            jobs = board.jobs
+            self._submit(lambda: self._draft_ask(jobs), self._ask_job_drafted)
+        elif isinstance(effect, OpenAsk):
+            self.open_conversation()
+        elif isinstance(effect, ImportChanges):
+            repos = list(board.imports)
+            board.message = "Importing…"
+            self._submit(lambda: self._import(repos), self._imported)
         elif isinstance(effect, OpenRuns):
             board.show_history(effect.job)
             self.request_history(effect.job)

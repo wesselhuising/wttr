@@ -13,14 +13,16 @@ from wttr.agentcron import Job, JobsResult, Run, RunsResult
 from wttr.board import (
     AddComment,
     ApplyChange,
+    AskQuestion,
     Board,
     CancelRun,
     Create,
     Delete,
     DraftWorker,
+    ImportChanges,
     Mode,
     Move,
-    OpenChat,
+    OpenAsk,
     OpenDetail,
     OpenLog,
     OpenRuns,
@@ -528,13 +530,6 @@ def test_moving_into_todo_queues_the_card_for_claude(board: Board) -> None:
     assert board.handle_key("H") == Move(3, "todo")  # being worked on: a plain move
 
 
-def test_a_opens_the_chat_from_cards_and_schedules(board: Board) -> None:
-    assert press(board, "a") == [OpenChat()]
-    board.set_jobs(JobsResult((Job("shop-ci"),)))
-    board.focus = "schedules"
-    assert press(board, "a") == [OpenChat()]
-
-
 def test_d_closes_and_x_deletes_also_from_the_details(board: Board) -> None:
     assert press(board, "d") == [Move(1, "done")]
     assert press(board, "x") == [None] and board.mode is Mode.CONFIRM
@@ -546,3 +541,29 @@ def test_d_closes_and_x_deletes_also_from_the_details(board: Board) -> None:
     board.set_tasks([task(9, "old", "done")])
     assert press(board, "y", "l", "l", "l", "d") == [Delete(1), None, None, None, None]
     assert board.message == "#9 is already done"
+
+
+def test_a_opens_the_question_box(board: Board) -> None:
+    assert press(board, "a", "h", "i", "?") == [None] * 4
+    assert board.mode is Mode.ASK and board.input == "hi?"
+    assert press(board, "enter") == [AskQuestion("hi?")] and board.mode is Mode.NORMAL
+    press(board, "a")
+    assert press(board, "esc") == [None] and board.mode is Mode.NORMAL
+    press(board, "a")
+    assert press(board, "enter") == [None] and board.message == "Nothing asked"
+    press(board, "a")
+    assert press(board, "up") == [OpenAsk()]
+    board.set_jobs(JobsResult((Job("shop-ci"),)))
+    board.focus = "schedules"
+    press(board, "a")
+    assert board.mode is Mode.ASK
+
+
+def test_conversation_keys(board: Board) -> None:
+    board.open_pager("Ask wttr", [], ask=True)
+    assert press(board, "y") == [None] and "No changes" in board.message
+    board.imports = ["/src/shop"]
+    assert press(board, "y") == [ImportChanges()]
+    press(board, "a")
+    assert board.mode is Mode.ASK
+    assert press(board, "up") == [None] and board.mode is Mode.PAGER  # already showing it

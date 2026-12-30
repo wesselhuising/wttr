@@ -97,6 +97,11 @@ class FakeClient:
         self.calls.append(f"show {name}")
         return JobDetail(name, schedule="0 9 * * *", next=("2026-12-29T09:00:00Z",))
 
+    def draft_job(self, name: str, **settings: Any) -> tuple[str, str]:
+        self.calls.append(f"draft {name}")
+        args = "".join(f'"{a}", ' for a in settings.get("args", ()))
+        return f'schedule = "0 9 1 1 *"\nrunner = "claude"\nargs = [{args}]\n', ""
+
     def run_now(self, name: str) -> ActionResult:
         self.calls.append(f"run {name}")
         return ActionResult(f"Started {name} (r_new, queued)")
@@ -112,3 +117,11 @@ class FakeClient:
     def runs(self, job: str = "", limit: int = 100) -> RunsResult:
         self.calls.append(f"runs {job}".strip())
         return self.run_list
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t

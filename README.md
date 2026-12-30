@@ -139,7 +139,8 @@ only you can read and passes it to the runs.
 
 | Key | |
 |---|---|
-| `a` | **ask wttr**: a chat with your agent CLI (see below) |
+| `a` | **ask wttr**: type a question; wttr's own job answers it live, without leaving the board (see below) |
+| `d` | close a card (to Done) |
 | `h/l`, `j/k` | column, card |
 | `H/L` | move a card; into To do starts an agent on it |
 | `enter` | the card: details, the conversation with the agent, who reported it |
@@ -154,19 +155,28 @@ only you can read and passes it to the runs.
 
 ### Ask wttr
 
-Press `a` (or run `wttr chat` in a terminal) to open your agent CLI as an ordinary
-interactive session: claude, codex, opencode or gemini, whichever is installed
-(`--harness` picks one). It starts out knowing what the board shows: the projects and
-their folders, every schedule and when it runs next, what is running, and the open cards.
-With Claude the snapshot goes in the system prompt and the session can reach every
-project's folder. It opens in the selected project's repo (`P`), or the current folder.
+Press `a`, type a question and press enter. You stay on the board: the conversation opens
+and the answer comes in live.
 
-Ask anything ("why did last night's traffic-growth run fail?", "what is waiting on
-me?"), or have it change things. It does that the wttr way: it edits a project's
-`wttr.json` and runs `wttr import` for schedules, prompts and permissions; uses
-`wttr add/move/comment` for cards; or builds a feature with you in the repo. The CLI asks
-before every command, as it always does, and wttr never gives the chat extra permissions.
-Quit the session (`/exit`, ctrl-d) to get back to the board, which reloads.
+- **Ask about anything wttr can see:** "why did last night's traffic-growth run fail?",
+  "what is waiting on me?", "which schedules use Cogny?".
+- **Or ask for a change.** It handles cards itself (files, comments, closes, moves them),
+  and starts a card only when you say so. It changes schedules, prompts, permissions and
+  MCP by editing the project's `wttr.json`. It can't write agentcron jobs itself: the
+  board shows the plan for the change, and you press `y` to import it.
+- **For a new feature,** it files a card with what to build, for the card runner.
+
+The answers come from `wttr-ask`, a job wttr makes for itself on first use. You see the
+file and press `y` to create it. Like a card runner, it never fires on its own: each
+question starts a run. That run can read the project folders, agentcron's schedules and
+logs, and the board. It can manage cards and edit `wttr.json` files. It can't run,
+pause or change jobs, or push. `↑` in the question box reopens the conversation, and `o`
+opens the full log of the run that is answering. From a terminal, `wttr ask "question"`
+queues a question the same way.
+
+`wttr chat` opens your agent CLI (claude, codex, opencode or gemini) as an ordinary
+interactive session that starts with the same picture of the board. Use it for longer
+back-and-forth.
 
 The same work from a script or an agent:
 
