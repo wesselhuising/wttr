@@ -210,6 +210,27 @@ shell where `agentcron` and your agent CLI work. While it runs, an open board le
 starts to it; keys you press (`S`, `R`, `a`) still act at once. On macOS its log is
 `~/.local/share/wttr/serve.log`.
 
+## The API
+
+`wttr serve` also serves the board as JSON at `http://127.0.0.1:7341`, for scripts, other
+boards and apps built on wttr. Every request needs the token that `wttr service token` prints:
+
+```sh
+TOKEN=$(wttr service token)
+curl -H "Authorization: Bearer $TOKEN" localhost:7341/tickets?status=todo
+curl -H "Authorization: Bearer $TOKEN" -X POST -d '{"title": "Fix the footer", "project": "shop"}' localhost:7341/tickets
+curl -H "Authorization: Bearer $TOKEN" localhost:7341/openapi.json      # every route
+```
+
+It covers tickets (list, file, move, comment, start, delete), projects, schedules (list,
+show, run, pause, resume), runs (list, log with readable sections, cancel) and questions to
+wttr. Schedules and runs come from agentcron's CLI, as in the board.
+
+It listens on 127.0.0.1 only. To use it from another machine, tunnel to it
+(`ssh -L 7341:127.0.0.1:7341 server`) or use Tailscale; don't open the port to the internet:
+whoever has the token can start runs that spend your agent plan and push code. `WTTR_PORT`
+changes the port, `WTTR_API=0` turns the API off.
+
 ## Agents
 
 | | Setup session (`init`) | Scheduled jobs | Permission rules | Live view |

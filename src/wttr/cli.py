@@ -144,7 +144,7 @@ def build_parser() -> argparse.ArgumentParser:
         "stopped; 'wttr service install' keeps it running in the background.",
     )
     service = sub.add_parser("service", help="keep wttr serve running in the background")
-    service.add_argument("action", choices=["install", "uninstall", "status"])
+    service.add_argument("action", choices=["install", "uninstall", "status", "token"])
 
     nxt = sub.add_parser(
         "next",
@@ -386,11 +386,20 @@ def cmd_chat(args: argparse.Namespace, store: Store) -> int:
 
 
 def cmd_serve(args: argparse.Namespace, store: Store) -> int:
+    from . import api
     from .agentcron import Client
     from .serve import Service, heartbeat_path
 
+    client = Client()
+    if os.environ.get("WTTR_API", "1") not in ("0", "false", "off"):
+        at = api.port()
+        try:
+            api.start(api.Api(db_path(), client), api.token(), at)
+            print(f"API on http://127.0.0.1:{at} (token: wttr service token)", flush=True)
+        except OSError as exc:
+            print(f"{PROG}: no API, port {at}: {exc}", file=sys.stderr, flush=True)
     try:
-        Service(store, Client(), beat=heartbeat_path()).run()
+        Service(store, client, beat=heartbeat_path()).run()
     except KeyboardInterrupt:
         print("stopped")
     return 0
@@ -403,6 +412,11 @@ def cmd_service(args: argparse.Namespace) -> int:
         return serve.install()
     if args.action == "uninstall":
         return serve.uninstall()
+    if args.action == "token":
+        from .api import token
+
+        print(token())  # the API's bearer token, for clients of http://127.0.0.1:7341
+        return 0
     alive = serve.service_alive()
     print("wttr serve is running" if alive else "wttr serve is not running")
     return 0 if alive else 1
