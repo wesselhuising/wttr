@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 from concurrent.futures import Executor, Future
 from typing import Any, Callable, TypeVar
 
@@ -125,3 +126,17 @@ class Clock:
 
     def __call__(self) -> float:
         return self.t
+
+
+def post_headers(port: int, path: str, length: str, auth: str = "") -> int:
+    """The answer to a POST whose body never comes: a server that waits for it times out."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.putrequest("POST", path)
+        conn.putheader("Content-Length", length)
+        if auth:
+            conn.putheader("Authorization", auth)
+        conn.endheaders()
+        return conn.getresponse().status
+    finally:
+        conn.close()

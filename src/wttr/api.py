@@ -44,6 +44,16 @@ class ApiError(Exception):
         self.status = status
 
 
+def body_length(value: str | None, limit: int) -> int:
+    """A request's Content-Length. rfile.read(-1) reads without end, so only plain digits pass."""
+    value = (value or "0").strip()
+    if not re.fullmatch(r"[0-9]{1,20}", value):
+        raise ApiError(HTTPStatus.BAD_REQUEST, "bad Content-Length")
+    if int(value) > limit:
+        raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body too large")
+    return int(value)
+
+
 def port(env: Mapping[str, str] | None = None) -> int:
     env = os.environ if env is None else env
     try:
@@ -436,9 +446,10 @@ def make_handler(api: Api, secret: str) -> type[BaseHTTPRequestHandler]:
                 self._send(HTTPStatus.UNAUTHORIZED, {"error": "missing or wrong token"})
                 return
             body: dict[str, Any] = {}
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "body too large"})
+            try:
+                length = body_length(self.headers.get("Content-Length"), MAX_BODY)
+            except ApiError as exc:
+                self._send(exc.status, {"error": str(exc)})
                 return
             if length:
                 try:
