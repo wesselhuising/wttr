@@ -1,0 +1,524 @@
+"""The controller with a real store and a fake agentcron: keys change the database."""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from wttr.agentcron import NO_OUTPUT, Client, Job, JobsResult, LogResult, Run
+from wttr.app import (
+    JOBS_EVERY,
+    JOBS_EVERY_ACTIVE,
+    LIVE_EVERY,
+    RELOAD_EVERY,
+    Controller,
+    describe_cron,
+)
+from wttr.board import Mode
+from wttr.storage import Store
+
+from helpers import NOW, FakeClient, InlineExecutor, PendingExecutor
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
+    with Store(tmp_path / "board.db") as s:
+        s.add("older", job="shop-ci", project="shop", run_id="r_1")
+        s.add("newer", body="line one\nline two", job="shop-ci", project="shop", run_id="r_2")
+        yield s
+
+
+def make(store: Store, client: Any = None, executor: Any = None, clock: Any = None) -> Controller:
+    return Controller(
+        store,
+        cast(Client, client or FakeClient()),
+        executor=executor or InlineExecutor(),
+        clock=clock or Clock(),
+        now=lambda: NOW,
+    )
+
+
+def test_loads_cards_and_schedules(store: Store) -> None:
+    c = make(store)
+    assert [t.title for t in c.board.column(0)] == ["newer", "older"]
+    c.request_jobs()
+    c.poll()
+    assert c.board.jobs is not None and c.board.jobs.jobs[0].name == "shop-ci"
+    assert not c.board.jobs_loading
+
+
+def test_L_and_H_persist(store: Store) -> None:
+    c = make(store)
+    c.handle("L")
+    moved = store.get(2)
+    assert moved is not None and moved.status == "todo"
+    assert c.board.col == 1 and c.board.selected is not None and c.board.selected.id == 2
+    assert c.board.message == "Moved #2 to To do"
+    c.handle("L")
+    c.handle("L")
+    assert store.get(2).status == "done"  # type: ignore[union-attr]
+    c.handle("H")
+    assert store.get(2).status == "doing"  # type: ignore[union-attr]
+
+
+def test_reopening_a_duplicate_shows_an_error(store: Store) -> None:
+    c = make(store)
+    store.move(2, "done")
+    store.add("newer", job="shop-ci", project="shop")
+    c.reload(select_id=2)
+    c.handle("H")
+    assert "cannot be reopened" in c.board.message
+    assert store.get(2).status == "done"  # type: ignore[union-attr]
+
+
+def test_x_y_deletes(store: Store) -> None:
+    c = make(store)
+    c.handle("x")
+    c.handle("y")
+    assert store.get(2) is None
+    assert c.board.message == "Deleted #2"
+    assert c.board.selected is not None and c.board.selected.id == 1
+
+
+def test_x_n_keeps(store: Store) -> None:
+    c = make(store)
+    c.handle("x")
+    c.handle("n")
+    assert store.get(2) is not None
+
+
+def test_n_adds_and_dedups(store: Store) -> None:
+    c = make(store)
+    for key in ["n", *"Write docs", "enter"]:
+        c.handle(key)
+    assert c.board.message.startswith("Added #3")
+    assert c.board.selected is not None and c.board.selected.title == "Write docs"
+    for key in ["n", *"Write docs", "enter"]:
+        c.handle(key)
+    assert "Already on the board as #3, seen 2 times" in c.board.message
+
+
+def test_enter_shows_detail_with_runs(store: Store) -> None:
+    store.add("newer", job="shop-ci", project="shop", run_id="r_3")
+    c = make(store)
+    c.request_jobs()
+    c.poll()
+    c.handle("enter")
+    assert c.board.mode is Mode.PAGER and c.board.pager is not None
+    lines = "\n".join(c.board.pager.lines)
+    assert "Schedule  shop-ci" in lines
+    assert "last succeeded, next in 1h 0m" in lines
+    assert "Seen      2 times" in lines
+    assert "line one\nline two" in lines
+    assert "r_2" in lines and "r_3" in lines
+    assert c.board.pager.run_id == "r_3"
+
+
+def test_enter_on_card_deleted_elsewhere(store: Store) -> None:
+    c = make(store)
+    store.delete(2)
+    c.handle("enter")
+    assert c.board.message == "That card is gone"
+    assert c.board.mode is Mode.NORMAL
+
+
+def test_o_opens_log(store: Store) -> None:
+    client = FakeClient(logs={"r_2": LogResult(text="run output\nmore")})
+    c = make(store, client)
+    c.handle("o")
+    c.poll()
+    assert c.board.mode is Mode.PAGER and c.board.pager is not None
+    assert c.board.pager.lines == ["run output", "more"]
+    assert c.board.pager.title == "Run log r_2"
+    c.handle("q")
+    c.handle("enter")
+    c.handle("o")  # from the detail view
+    c.poll()
+    assert c.board.pager is not None and c.board.pager.title == "Run log r_2"
+    assert len(c.board.pagers) == 2
+
+
+def test_o_with_failing_agentcron(store: Store) -> None:
+    c = make(store, FakeClient())
+    c.handle("o")
+    c.poll()
+    assert c.board.mode is Mode.NORMAL
+    assert c.board.message == "Log unavailable: run not found"
+
+
+def test_hanging_agentcron_never_blocks(store: Store) -> None:
+    c = make(store, FakeClient(), PendingExecutor())
+    c.request_jobs()
+    c.handle("o")
+    for _ in range(3):
+        c.poll()
+    assert c.board.jobs_loading and c.board.jobs is None
+    assert c.board.message.startswith("Loading log")
+    c.handle("j")  # keys still work
+    c.handle("L")
+    assert store.get(1).status == "todo"  # type: ignore[union-attr]
+
+
+def test_raising_client_is_contained(store: Store) -> None:
+    c = make(store, FakeClient(boom=True))
+    c.request_jobs()
+    c.poll()
+    assert c.board.jobs == JobsResult(error="agentcron: client exploded")
+
+
+def test_r_reloads_everything(store: Store) -> None:
+    client = FakeClient()
+    c = make(store, client)
+    store.add("from a run", job="x")
+    c.handle("r")
+    c.poll()
+    assert "from a run" in [t.title for t in c.board.tasks]
+    assert client.calls == ["ls"]
+    assert c.board.message == "Reloaded"
+
+
+def test_tick_reloads_cards_and_jobs(store: Store) -> None:
+    clock, client = Clock(), FakeClient()
+    c = make(store, client, clock=clock)
+    store.add("arrived later")
+    c.tick()
+    assert "arrived later" not in [t.title for t in c.board.tasks]
+    clock.t += RELOAD_EVERY
+    c.tick()
+    assert "arrived later" in [t.title for t in c.board.tasks]
+    assert client.calls == []
+    clock.t += JOBS_EVERY
+    c.tick()
+    assert client.calls == ["ls"]
+
+
+def test_q_quits(store: Store) -> None:
+    c = make(store)
+    c.handle("q")
+    assert c.quit
+    c.close()
+
+
+def test_schedule_details_and_actions(store: Store) -> None:
+    client = FakeClient()
+    c = make(store, client)
+    c.request_jobs()
+    c.poll()
+    c.handle("tab")
+    c.handle("enter")
+    c.poll()
+    assert c.board.mode is Mode.PAGER and c.board.pager is not None
+    assert c.board.pager.job == "shop-ci"
+    text = "\n".join(c.board.pager.lines)
+    assert "0 9 * * *" in text and "2 open on the board" in text and "No runs yet" in text
+    assert "every day at 09:00" in text
+    c.handle("q")
+    c.handle("R")
+    c.handle("y")
+    c.poll()
+    assert c.board.message == "Started shop-ci (r_new, queued)"
+    c.handle("p")
+    c.poll()
+    assert c.board.message == "Paused shop-ci"
+    assert client.calls == ["ls", "show shop-ci", "run shop-ci", "ls", "pause shop-ci", "ls"]
+
+
+def test_action_errors_are_shown(store: Store) -> None:
+    jobs = JobsResult((Job("shop-ci", last_state="running", last_run_id="r_9"),))
+    c = make(store, FakeClient(jobs=jobs))
+    c.request_jobs()
+    c.poll()
+    c.handle("tab")
+    c.handle("c")
+    c.handle("y")
+    c.poll()
+    assert c.board.message == "agentcron cancel failed (exit 1): not running"
+
+
+def test_jobs_refresh_faster_while_a_run_is_going(store: Store) -> None:
+    clock = Clock()
+    client = FakeClient(jobs=JobsResult((Job("shop-ci", last_state="queued"),)))
+    c = make(store, client, clock=clock)
+    c.request_jobs()
+    c.poll()
+    clock.t += JOBS_EVERY_ACTIVE
+    c.tick()
+    assert client.calls == ["ls", "ls"]
+
+
+def test_v_loads_history_and_refreshes_while_running(store: Store) -> None:
+    clock, client = Clock(), FakeClient()
+    c = make(store, client, clock=clock)
+    c.handle("v")
+    c.poll()
+    assert c.board.mode is Mode.RUNS and c.board.history is not None
+    assert [r.id for r in c.board.history.runs] == ["r_2", "r_1"]
+    clock.t += JOBS_EVERY_ACTIVE
+    c.tick()
+    assert client.calls == ["runs", "runs"]  # r_2 is still running
+    c.handle("enter")
+    c.poll()
+    assert c.board.message == "Log unavailable: run not found"
+
+
+def test_empty_log_of_a_running_run_says_so(store: Store) -> None:
+    run = Run(
+        "r_2", job="shop-ci", state="running", started_at="2026-12-28T11:45:00Z", worktree="/w"
+    )
+    jobs = JobsResult((Job("shop-ci", last_state="running", last_run_id="r_2"),), running=(run,))
+    c = make(store, FakeClient(jobs=jobs, logs={"r_2": LogResult(text=NO_OUTPUT)}))
+    c.request_jobs()
+    c.poll()
+    c.handle("o")
+    c.poll()
+    assert c.board.pager is not None
+    assert c.board.pager.lines[0] == "This run is still going: 15m so far."
+    assert "/w" in c.board.pager.lines[-1]
+
+
+@pytest.mark.parametrize(
+    ("expr", "words"),
+    [
+        ("23 9 * * *", "every day at 09:23"),
+        ("37 11 * * 1", "every Monday at 11:37"),
+        ("0 8 * * 0", "every Sunday at 08:00"),
+        ("17 10 2 * *", "on day 2 of every month at 10:17"),
+        ("*/5 * * * *", ""),
+        ("0 9 1 1 *", ""),
+        ("every 1h", ""),
+        ("0 9 * * 9", ""),
+    ],
+)
+def test_describe_cron(expr: str, words: str) -> None:
+    assert describe_cron(expr) == words
+
+
+def test_log_of_a_running_run_follows_live(store: Store) -> None:
+    clock = Clock()
+    run = Run("r_2", job="shop-ci", state="running", started_at="2026-12-28T11:45:00Z")
+    jobs = JobsResult((Job("shop-ci", last_state="running", last_run_id="r_2"),), running=(run,))
+    step = '{"type":"assistant","message":{"content":[{"type":"text","text":"step %d"}]}}'
+    client = FakeClient(jobs=jobs, logs={"r_2": LogResult(text=step % 1)})
+    c = make(store, client, clock=clock)
+    c.request_jobs()
+    c.poll()
+    c.handle("o")
+    c.poll()
+    pager = c.board.pager
+    assert pager is not None and pager.live and pager.follow and pager.log
+    assert "Claude  step 1" in pager.lines
+    client.log_results["r_2"] = LogResult(text="\n".join(step % i for i in range(1, 40)))
+    clock.t += LIVE_EVERY
+    c.tick()
+    assert "Claude  step 39" in pager.lines
+    assert pager.offset > 0  # it followed the new lines down
+    c.handle("g")
+    assert not pager.follow  # scrolling up stops following
+    done = JobsResult((Job("shop-ci", last_state="succeeded", last_run_id="r_2"),))
+    client.jobs = done
+    c.request_jobs(force=True)
+    c.poll()
+    clock.t += LIVE_EVERY
+    c.tick()
+    assert not pager.live  # the run ended: no more fetching
+    calls = len(client.calls)
+    clock.t += LIVE_EVERY * 3
+    c.tick()
+    assert len(client.calls) == calls
+
+
+def test_new_card_gets_the_shown_project(store: Store) -> None:
+    c = make(store)
+    c.handle("P")  # the store's cards are in "shop"
+    assert c.board.project == "shop"
+    for key in ["n", *"Fix it", "enter"]:
+        c.handle(key)
+    added = next(t for t in store.tasks() if t.title == "Fix it")
+    assert added.project == "shop"
+
+
+def test_comment_and_start_from_the_board(store: Store) -> None:
+    jobs = JobsResult((Job("shop-cards", repo="/x/shop"),))
+    client = FakeClient(jobs=jobs)
+    c = make(store, client)
+    c.request_jobs()
+    c.poll()
+    c.handle("enter")  # details of #2
+    for key in ["c", *"Use the new route", "enter"]:
+        c.handle(key)
+    assert c.board.message == "Commented on #2"
+    assert c.board.pager is not None
+    assert any("Use the new route" in line for line in c.board.pager.lines)
+    assert c.board.comment_counts == {2: 1}
+    c.handle("S")
+    c.handle("y")
+    c.poll()
+    task = store.get(2)
+    assert task is not None and (task.status, task.agent) == ("todo", "queued")
+    assert "run shop-cards" in client.calls
+    assert "queued" in "\n".join(c.board.pager.lines)
+
+
+def test_start_while_the_worker_runs_does_not_start_it_twice(store: Store) -> None:
+    jobs = JobsResult((Job("shop-cards", repo="/x/shop", last_state="running"),))
+    client = FakeClient(jobs=jobs)
+    c = make(store, client)
+    c.request_jobs()
+    c.poll()
+    c.handle("S")
+    c.handle("y")
+    c.poll()
+    assert "run shop-cards" not in client.calls
+    assert c.board.message == "Queued #2: shop-cards is running and will take it"
+
+
+def test_change_a_schedule_with_claude(store: Store, tmp_path: Path) -> None:
+    from wttr.editing import FileChange, Proposal
+
+    target = tmp_path / "shop-ci.toml"
+    target.write_text('schedule = "0 9 * * *"\n')
+    asked: list[tuple[str, str]] = []
+
+    def editor(job: str, request: str) -> Proposal:
+        asked.append((job, request))
+        change = FileChange(target, target.read_text(), 'schedule = "0 10 * * *"\n')
+        return Proposal(job, request, [change], "Moved it to 10:00.")
+
+    c = Controller(
+        store, cast(Client, FakeClient()), executor=InlineExecutor(), clock=Clock(),
+        now=lambda: NOW, editor=editor,
+    )  # fmt: skip
+    c.request_jobs()
+    c.poll()
+    c.handle("tab")
+    for key in ["e", *"run at ten", "enter"]:
+        c.handle(key)
+    c.poll()
+    assert asked == [("shop-ci", "run at ten")]
+    assert c.board.pager is not None and c.board.pager.proposal
+    assert "1 file change(s)" in c.board.message
+    assert target.read_text() == 'schedule = "0 9 * * *"\n'  # nothing written yet
+    c.handle("y")
+    c.poll()
+    c.poll()
+    assert target.read_text() == 'schedule = "0 10 * * *"\n'
+    assert c.board.message == "Changed 1 file(s) of shop-ci"
+    assert c.board.pager is not None and not c.board.pager.proposal  # fresh details
+
+
+def test_first_S_sets_up_the_runner_then_starts_the_card(store: Store, tmp_path: Path) -> None:
+    from wttr.editing import FileChange, Proposal
+
+    target = tmp_path / "shop-cards.toml"
+
+    def drafter(project: str, names: list[str]) -> Proposal:
+        assert (project, names) == ("shop", ["shop-ci"])
+        proposal = Proposal("shop-cards", "set up", [FileChange(target, "", "x = 1\n")], "why")
+        proposal.runner = True
+        return proposal
+
+    client = FakeClient(jobs=JobsResult((Job("shop-ci", repo="/x/shop"),)))
+    c = Controller(
+        store, cast(Client, client), executor=InlineExecutor(), clock=Clock(), now=lambda: NOW,
+        drafter=drafter,
+    )  # fmt: skip
+    c.request_jobs()
+    c.poll()
+    c.handle("S")  # on card #2, project shop: no runner yet
+    assert c.board.pager is not None and c.board.pager.title == "Card runner · shop-cards"
+    assert c.board.message == "First card in shop: y sets up its runner and starts it"
+    assert not target.exists()
+    c.handle("y")
+    c.poll()
+    c.poll()
+    assert target.read_text() == "x = 1\n"
+    assert client.calls.index("resume shop-cards") < client.calls.index("run shop-cards")
+    task = store.get(2)
+    assert task is not None and (task.status, task.agent) == ("todo", "queued")
+    assert c.board.pager is None  # back on the board
+
+
+def test_a_paused_runner_is_repaired_before_the_card_starts(store: Store, tmp_path: Path) -> None:
+    from wttr.editing import Proposal
+
+    repaired: list[tuple[str, bool]] = []
+
+    def repairer(name: str, paused: bool) -> Proposal:
+        repaired.append((name, paused))
+        proposal = Proposal(name, "fix", [], "why")
+        proposal.runner = True
+        return proposal
+
+    jobs = (Job("shop-ci", repo="/x/shop"), Job("shop-cards", repo="/x/shop", paused=True))
+    client = FakeClient(jobs=JobsResult(jobs))
+    c = Controller(
+        store, cast(Client, client), executor=InlineExecutor(), clock=Clock(), now=lambda: NOW,
+        repairer=repairer,
+    )  # fmt: skip
+    c.request_jobs()
+    c.poll()
+    c.handle("S")
+    assert repaired == [("shop-cards", True)]
+    assert c.board.message == "shop-cards needs a fix first: y fixes it and starts the card"
+    c.handle("y")
+    c.poll()
+    c.poll()
+    assert client.calls.index("resume shop-cards") < client.calls.index("run shop-cards")
+
+
+def test_queued_cards_keep_the_runner_going(store: Store) -> None:
+    clock = Clock()
+    runner = Job("shop-cards", repo="/x/shop", last_state="succeeded")
+    client = FakeClient(jobs=JobsResult((Job("shop-ci", repo="/x/shop"), runner)))
+    c = Controller(
+        store, cast(Client, client), executor=InlineExecutor(), clock=clock, now=lambda: NOW
+    )
+    c.request_jobs()
+    c.poll()
+    assert "run shop-cards" not in client.calls  # nothing queued
+    store.start(2)  # queued as the last run was ending
+    c.request_jobs(force=True)
+    c.poll()
+    assert client.calls.count("run shop-cards") == 1
+    assert c.board.message == "Started shop-cards (r_new, queued)"
+    c.request_jobs(force=True)
+    c.poll()
+    assert client.calls.count("run shop-cards") == 1  # the service needs a moment
+    clock.t += 121
+    client.jobs = JobsResult((dataclasses.replace(runner, last_state="failed"),))
+    c.request_jobs(force=True)
+    c.poll()
+    assert client.calls.count("run shop-cards") == 1  # never loop on a failing runner
+
+
+def test_a_gets_a_chat_ready_and_coming_back_reloads(store: Store, monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        "wttr.chat.shutil.which", lambda n: "/bin/claude" if n == "claude" else None
+    )
+    c = make(store)
+    c.handle("a")
+    assert c.chat is not None and c.chat.harness == "claude"
+    assert "older" in c.chat.argv[c.chat.argv.index("--append-system-prompt") + 1]
+    store.add("filed during the chat", project="shop")
+    c.chat_done()
+    assert c.chat is None and c.board.message == "Back from the chat"
+    assert "filed during the chat" in [t.title for t in c.board.tasks]
+
+
+def test_a_without_an_agent_cli(store: Store, monkeypatch: Any) -> None:
+    monkeypatch.setattr("wttr.chat.shutil.which", lambda n: None)
+    c = make(store)
+    c.handle("a")
+    assert c.chat is None and "No agent CLI found" in c.board.message

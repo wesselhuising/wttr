@@ -1,0 +1,435 @@
+"""SQLite storage for tasks.
+
+Several agentcron runs may add tasks at the same moment, so every write runs in a
+BEGIN IMMEDIATE transaction and the connection waits (busy timeout) instead of failing
+when another process holds the lock. The schema is versioned with PRAGMA user_version.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import os
+import sqlite3
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from .sanitize import clean_line, clean_text
+
+STATUSES = ("inbox", "todo", "doing", "done")
+STATUS_LABELS = {"inbox": "Inbox", "todo": "To do", "doing": "Doing", "done": "Done"}
+MAX_TITLE = 200
+MAX_BODY = 20_000
+MAX_NAME = 200
+
+# One tuple of statements per schema version: MIGRATIONS[0] brings a new database to version 1.
+# Never edit a released migration; append a new one.
+MIGRATIONS: tuple[tuple[str, ...], ...] = (
+    (
+        """CREATE TABLE tasks (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'inbox'
+                CHECK (status IN ('inbox', 'todo', 'doing', 'done')),
+            project TEXT NOT NULL DEFAULT '',
+            job TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL DEFAULT '',
+            seen INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX tasks_by_status ON tasks (status, updated_at)",
+        # At most one open task per title, schedule and project: repeats raise `seen`.
+        "CREATE UNIQUE INDEX tasks_open_key ON tasks (title, job, project) WHERE status != 'done'",
+    ),
+    (
+        # Every report of a task, so a card links to all the runs that found it.
+        """CREATE TABLE sightings (
+            id INTEGER PRIMARY KEY,
+            task_id INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+            job TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL DEFAULT '',
+            seen_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX sightings_by_task ON sightings (task_id, seen_at)",
+        """INSERT INTO sightings (task_id, job, run_id, seen_at)
+            SELECT id, job, run_id, updated_at FROM tasks""",
+    ),
+    (
+        # Who works on a card: '' nobody, queued for the project's worker job, working, or
+        # waiting for the owner's answer.
+        """ALTER TABLE tasks ADD COLUMN agent TEXT NOT NULL DEFAULT ''
+            CHECK (agent IN ('', 'queued', 'working', 'waiting'))""",
+        "CREATE INDEX tasks_by_agent ON tasks (agent, project, updated_at)",
+        # The conversation on a card: the owner's feedback and the agent's replies.
+        """CREATE TABLE comments (
+            id INTEGER PRIMARY KEY,
+            task_id INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+            author TEXT NOT NULL,
+            body TEXT NOT NULL,
+            run_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX comments_by_task ON comments (task_id, created_at)",
+    ),
+)
+AGENT_STATES = ("", "queued", "working", "waiting")
+AGENT_LABELS = {"queued": "queued", "working": "working", "waiting": "needs you"}
+OWNER = "you"
+MAX_COMMENT = 20_000
+SCHEMA_VERSION = len(MIGRATIONS)
+
+
+class StoreError(Exception):
+    """A problem the user can act on; the message is safe to print."""
+
+
+class NotFoundError(StoreError):
+    pass
+
+
+@dataclass(frozen=True)
+class Task:
+    id: int
+    title: str
+    body: str
+    status: str
+    project: str
+    job: str
+    run_id: str
+    seen: int
+    created_at: str
+    updated_at: str
+    agent: str = ""
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Task:
+        return cls(*(row[name] for name in cls.__dataclass_fields__))
+
+
+@dataclass(frozen=True)
+class Sighting:
+    job: str
+    run_id: str
+    seen_at: str
+
+
+@dataclass(frozen=True)
+class Comment:
+    author: str
+    body: str
+    run_id: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class AddResult:
+    task: Task
+    created: bool
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
+
+
+def parse_status(value: str) -> str:
+    key = value.strip().lower().replace("-", "").replace("_", "").replace(" ", "")
+    if key in STATUSES:
+        return key
+    raise ValueError(f"unknown status {value!r}; use one of: {', '.join(STATUSES)}")
+
+
+def normalize_title(title: str) -> str:
+    return " ".join(clean_line(title).split())[:MAX_TITLE]
+
+
+def _name(value: str) -> str:
+    return clean_line(value).strip()[:MAX_NAME]
+
+
+class Store:
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        clock: Callable[[], str] = utc_now,
+        timeout: float = 30.0,
+    ) -> None:
+        self.path = str(path)
+        self.backup_path: Path | None = None
+        self._clock = clock
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._db = sqlite3.connect(self.path, timeout=timeout, isolation_level=None)
+        try:
+            self._db.row_factory = sqlite3.Row
+            self._db.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+            self._db.execute("PRAGMA foreign_keys = ON")
+            if self.path != ":memory:":
+                self._wal(timeout)
+            self._migrate()
+        except BaseException:
+            self._db.close()
+            raise
+
+    def _wal(self, timeout: float) -> None:
+        """Switch to WAL. On a new file another process may hold the lock, and SQLite answers
+        'locked' at once there, without the busy timeout: so retry until the timeout."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self._db.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+    # -- lifecycle -------------------------------------------------------------------------
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    @contextlib.contextmanager
+    def _tx(self) -> Iterator[None]:
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+
+    def schema_version(self) -> int:
+        return int(self._db.execute("PRAGMA user_version").fetchone()[0])
+
+    def _migrate(self) -> None:
+        version = self.schema_version()
+        if version > SCHEMA_VERSION:
+            raise StoreError(
+                f"{self.path} has schema version {version}, but this wttr only "
+                f"knows up to {SCHEMA_VERSION}; upgrade wttr"
+            )
+        if version == SCHEMA_VERSION:
+            return
+        if version > 0 and self.path != ":memory:":
+            self.backup_path = self._backup(version)
+        with self._tx():
+            version = self.schema_version()  # another process may have migrated meanwhile
+            for number in range(version + 1, SCHEMA_VERSION + 1):
+                for statement in MIGRATIONS[number - 1]:
+                    self._db.execute(statement)
+            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _backup(self, version: int) -> Path:
+        stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+        target = Path(f"{self.path}.v{version}-{stamp}-{os.getpid()}.bak")
+        dest = sqlite3.connect(str(target))
+        try:
+            self._db.backup(dest)
+        finally:
+            dest.close()
+        return target
+
+    # -- queries ---------------------------------------------------------------------------
+
+    def get(self, task_id: int) -> Task | None:
+        row = self._db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return Task.from_row(row) if row else None
+
+    def _require(self, task_id: int) -> Task:
+        task = self.get(task_id)
+        if task is None:
+            raise NotFoundError(f"no task #{task_id}")
+        return task
+
+    def tasks(
+        self, *, status: str | None = None, job: str | None = None, project: str | None = None
+    ) -> list[Task]:
+        clauses: list[str] = []
+        params: list[str] = []
+        for column, value in (("status", status), ("job", job), ("project", project)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._db.execute(
+            f"SELECT * FROM tasks {where} ORDER BY updated_at DESC, id DESC",  # noqa: S608
+            params,
+        )
+        return [Task.from_row(row) for row in rows]
+
+    def sightings(self, task_id: int) -> list[Sighting]:
+        rows = self._db.execute(
+            "SELECT job, run_id, seen_at FROM sightings WHERE task_id = ? ORDER BY seen_at, id",
+            (task_id,),
+        )
+        return [Sighting(row["job"], row["run_id"], row["seen_at"]) for row in rows]
+
+    def comments(self, task_id: int) -> list[Comment]:
+        rows = self._db.execute(
+            "SELECT author, body, run_id, created_at FROM comments"
+            " WHERE task_id = ? ORDER BY created_at, id",
+            (task_id,),
+        )
+        return [Comment(r["author"], r["body"], r["run_id"], r["created_at"]) for r in rows]
+
+    def comment_counts(self) -> dict[int, int]:
+        rows = self._db.execute("SELECT task_id, COUNT(*) AS n FROM comments GROUP BY task_id")
+        return {int(r["task_id"]): int(r["n"]) for r in rows}
+
+    # -- changes ---------------------------------------------------------------------------
+
+    def _set(self, task_id: int, status: str | None, agent: str | None, now: str) -> None:
+        """Change status and/or agent state inside a transaction, as move() words errors."""
+        try:
+            self._db.execute(
+                "UPDATE tasks SET status = COALESCE(?, status), agent = COALESCE(?, agent),"
+                " updated_at = ? WHERE id = ?",
+                (status, agent, now, task_id),
+            )
+        except sqlite3.IntegrityError:
+            raise StoreError(
+                f"#{task_id} cannot be reopened: an open task with the same title, "
+                "schedule and project is already on the board"
+            ) from None
+
+    def comment(
+        self,
+        task_id: int,
+        body: str,
+        *,
+        author: str = OWNER,
+        run_id: str = "",
+        status: str | None = None,
+        agent: str | None = None,
+    ) -> Task:
+        """Add a comment, and optionally move the card or change who works on it."""
+        body = clean_text(body).strip()[:MAX_COMMENT]
+        if not body:
+            raise StoreError("the comment is empty")
+        if status is not None:
+            status = parse_status(status)
+        if agent is not None and agent not in AGENT_STATES:
+            raise StoreError(f"unknown agent state {agent!r}")
+        now = self._clock()
+        with self._tx():
+            self._require(task_id)
+            self._db.execute(
+                "INSERT INTO comments (task_id, author, body, run_id, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (task_id, _name(author) or OWNER, body, _name(run_id), now),
+            )
+            self._set(task_id, status, agent, now)
+            return self._require(task_id)
+
+    def start(self, task_id: int) -> Task:
+        """Queue the card for its project's worker job: it moves to To do."""
+        with self._tx():
+            task = self._require(task_id)
+            if task.agent == "working":
+                raise StoreError(f"#{task_id} is already being worked on")
+            self._set(task_id, "todo", "queued", self._clock())
+            return self._require(task_id)
+
+    def queued_projects(self) -> set[str]:
+        """Projects with cards waiting for their card runner."""
+        rows = self._db.execute("SELECT DISTINCT project FROM tasks WHERE agent = 'queued'")
+        return {str(r["project"]) for r in rows if r["project"]}
+
+    def claim(self, *, project: str | None = None, job: str = "", run_id: str = "") -> Task | None:
+        """Give the oldest queued card to a worker run: it moves to Doing. None if none."""
+        now = self._clock()
+        with self._tx():
+            sql = "SELECT id FROM tasks WHERE agent = 'queued'"
+            params: list[str] = []
+            if project is not None:
+                sql += " AND project = ?"
+                params.append(_name(project))
+            row = self._db.execute(sql + " ORDER BY updated_at, id LIMIT 1", params).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["id"])
+            self._set(task_id, "doing", "working", now)
+            if run_id:
+                self._db.execute(
+                    "UPDATE tasks SET run_id = ? WHERE id = ?", (_name(run_id), task_id)
+                )
+            self._db.execute(
+                "INSERT INTO comments (task_id, author, body, run_id, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (task_id, _name(job) or "worker", "Started working on this.", _name(run_id), now),
+            )
+            return self._require(task_id)
+
+    def add(
+        self, title: str, body: str = "", *, project: str = "", job: str = "", run_id: str = ""
+    ) -> AddResult:
+        """Add a task to the Inbox, or count another sighting of the same open task."""
+        title = normalize_title(title)
+        if not title:
+            raise StoreError("the title is empty")
+        body = clean_text(body).strip()[:MAX_BODY]
+        project, job, run_id = _name(project), _name(job), _name(run_id)
+        now = self._clock()
+        with self._tx():
+            row = self._db.execute(
+                "SELECT id, run_id FROM tasks"
+                " WHERE title = ? AND job = ? AND project = ? AND status != 'done'",
+                (title, job, project),
+            ).fetchone()
+            if row is None:
+                cursor = self._db.execute(
+                    "INSERT INTO tasks (title, body, project, job, run_id, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (title, body, project, job, run_id, now, now),
+                )
+                task_id = int(cursor.lastrowid or 0)
+                created = True
+            else:
+                task_id = int(row["id"])
+                created = False
+                if run_id and row["run_id"] == run_id:
+                    # The same run reported it twice: one sighting, keep the newest details.
+                    if body:
+                        self._db.execute("UPDATE tasks SET body = ? WHERE id = ?", (body, task_id))
+                    return AddResult(self._require(task_id), created)
+                self._db.execute(
+                    "UPDATE tasks SET seen = seen + 1, updated_at = ?,"
+                    " run_id = CASE WHEN ? = '' THEN run_id ELSE ? END,"
+                    " body = CASE WHEN ? = '' THEN body ELSE ? END"
+                    " WHERE id = ?",
+                    (now, run_id, run_id, body, body, task_id),
+                )
+            self._db.execute(
+                "INSERT INTO sightings (task_id, job, run_id, seen_at) VALUES (?, ?, ?, ?)",
+                (task_id, job, run_id, now),
+            )
+            task = self._require(task_id)
+        return AddResult(task, created)
+
+    def move(self, task_id: int, status: str) -> Task:
+        status = parse_status(status)
+        with self._tx():
+            task = self.get(task_id)
+            if task is None:
+                raise NotFoundError(f"no task #{task_id}")
+            if task.status != status:
+                # Moving a card by hand takes it away from the worker.
+                self._set(task_id, status, "", self._clock())
+            return self._require(task_id)
+
+    def delete(self, task_id: int) -> bool:
+        with self._tx():
+            cursor = self._db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        return cursor.rowcount > 0

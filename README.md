@@ -10,19 +10,7 @@ the board: the skills run on schedules, what they find lands as cards, and a car
 to **To do** is your go-ahead for an agent to do the work, from branch to pull request to
 merge.
 
-```
- ■ wttr                                         ● 1 running · 4 open
-╭─ Running now ──────────────────────────────────────────────────────╮
-│ ⠼ shop  seo-scan        running for 3m 12s                          │
-╰─────────────────────────────────────────────────────────────────────╯
-╭─ Schedules ────────────────────────────────────────────────────────╮
-│ shop  findability   last succeeded · next in 2d 4h                  │
-│ blog  pulse         last failed · next in 46m                       │
-╰─────────────────────────────────────────────────────────────────────╯
- Inbox 2              │ To do 1             │ Doing 1             │ Done 3
- Soft 404 on /x       │ Fix the H1s         │ ⠼ Image sizes       │
-   shop · seo-scan ×3 │   shop · queued     │   shop · working    │
-```
+![The wttr board: running runs, schedules and the four card columns](docs/board.png)
 
 wttr is an add-on to [agentcron](https://github.com/ContractorKeith/agentcron), which does
 the scheduling: each run gets a fresh git worktree, a timeout and a place in agentcron's run
@@ -255,6 +243,3 @@ Jobs wttr wrote stay in agentcron; remove them with `agentcron rm <name>`.
 ## License
 
 MIT
-# wttr
-# wttr
-# wttr

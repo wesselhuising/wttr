@@ -1,0 +1,562 @@
+"""Turn a Board into rows of styled text, without curses.
+
+render() returns exactly board.height rows; each row is a list of (text, style) segments
+whose total width is at most board.width cells. All text is cleaned here, again, so rows
+from older databases or odd agentcron output cannot reach the terminal unfiltered.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+
+from .agentcron import ACTIVE_STATES, FAILED_STATES, Job, JobsResult, Run, short_name
+from .board import COLUMNS, WORKER_SUFFIX, Board, Mode, is_runner
+from .page import Row, Segment
+from .page import box as _box
+from .page import row as _row
+from .sanitize import clean_line, pad, text_width
+from .storage import AGENT_LABELS, STATUS_LABELS, STATUSES, Task
+
+MIN_COLUMN = 11
+GAP = 2  # cells between columns
+HINTS: tuple[tuple[str, str], ...] = (
+    ("a", "ask wttr"),
+    ("h/l", "column"),
+    ("j/k", "card"),
+    ("H/L", "move"),
+    ("⏎", "open"),
+    ("o", "log"),
+    ("n", "new"),
+    ("c", "comment"),
+    ("S", "start Claude"),
+    ("d", "close"),
+    ("x", "delete"),
+    ("/", "filter"),
+    ("P", "project"),
+    ("tab", "schedules"),
+    ("v", "runs"),
+    ("?", "help"),
+    ("q", "quit"),
+)
+SCHEDULE_HINTS = (
+    ("a", "ask wttr"),
+    ("j/k", "schedule"),
+    ("⏎", "details"),
+    ("R", "run now"),
+    ("p", "pause/resume"),
+    ("o", "last log"),
+    ("c", "cancel run"),
+    ("e", "change"),
+    ("v", "runs"),
+    ("tab", "cards"),
+    ("q", "quit"),
+)
+CARD_PAGER_HINTS = (
+    ("j/k", "scroll"),
+    ("c", "comment"),
+    ("S", "start Claude"),
+    ("d", "close"),
+    ("x", "delete"),
+    ("o", "run log"),
+    ("q", "back"),
+)
+PROPOSAL_HINTS = (("y", "apply / create"), ("n", "discard"), ("j/k", "scroll"))
+PAGER_HINTS = (
+    ("j/k", "scroll"),
+    ("space/b", "page"),
+    ("g/G", "top/end"),
+    ("o", "run log"),
+    ("q", "back"),
+)
+RUNS_HINTS = (("j/k", "run"), ("⏎", "log"), ("r", "reload"), ("q", "back"))
+JOB_PAGER_HINTS = (
+    ("e", "change with Claude"),
+    ("j/k", "scroll"),
+    ("R", "run now"),
+    ("p", "pause/resume"),
+    ("o", "last log"),
+    ("q", "back"),
+)
+
+
+def parse_time(value: str) -> dt.datetime | None:
+    """Parse agentcron and board timestamps (Python 3.9 cannot read 'Z' or nanoseconds)."""
+    value = value.strip()
+    if not value:
+        return None
+    value = value[:-1] + "+00:00" if value.endswith("Z") else value
+    value = re.sub(r"\.(\d{1,6})\d*", lambda m: "." + m.group(1).ljust(6, "0"), value)
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+
+
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+def relative(when: dt.datetime, now: dt.datetime) -> str:
+    seconds = int((when - now).total_seconds())
+    text = span(abs(seconds))
+    return f"in {text}" if seconds >= 0 else f"{text} ago"
+
+
+def span(seconds: int) -> str:
+    if seconds < 60:
+        text = f"{seconds}s"
+    elif seconds < 600 and seconds % 60:  # short runs: seconds matter
+        text = f"{seconds // 60}m {seconds % 60}s"
+    elif seconds < 3600:
+        text = f"{seconds // 60}m"
+    elif seconds < 86400:
+        text = f"{seconds // 3600}h {seconds % 3600 // 60}m"
+    else:
+        text = f"{seconds // 86400}d {seconds % 86400 // 3600}h"
+    return text
+
+
+def job_style(job: Job) -> str:
+    if job.error or job.last_state in FAILED_STATES:
+        return "error"
+    if job.paused:
+        return "dim"
+    if job.last_state == "succeeded":
+        return "ok"
+    return "warn" if job.last_state in ACTIVE_STATES else "normal"
+
+
+def running_for(jobs: JobsResult | None, job: Job, now: dt.datetime) -> str:
+    """How long the job's run has been going, or "" when that is not known."""
+    run = jobs.run(job.last_run_id) if jobs else None
+    started = parse_time(run.started_at) if run else None
+    return span(max(0, int((now - started).total_seconds()))) if started else ""
+
+
+def job_summary(job: Job, now: dt.datetime, jobs: JobsResult | None = None) -> str:
+    if job.name.endswith(WORKER_SUFFIX) and job.last_state not in ACTIVE_STATES:
+        last = f"last {job.last_state} · " if job.last_state else ""
+        return f"{last}on demand: runs when you start a card"
+    if job.paused:
+        nxt = "paused"
+    else:
+        when = parse_time(job.next_fire)
+        nxt = f"next {relative(when, now)}" if when else "no next run"
+    if job.last_state == "running":
+        took = running_for(jobs, job, now)
+        text = f"running for {took} · {nxt}" if took else f"running · {nxt}"
+    elif job.last_state == "queued":
+        text = f"queued, waiting for the agentcron service · {nxt}"
+    elif job.last_state:
+        text = f"last {job.last_state} · {nxt}"
+    else:
+        text = f"not run yet · {nxt}"
+    return f"{text} · {job.error}" if job.error else text
+
+
+def _schedule_rows(board: Board, width: int, budget: int, now: dt.datetime) -> list[Row]:
+    result = board.jobs
+    if budget <= 0:
+        return []
+    if result is None or (board.jobs_loading and not result.jobs and not result.error):
+        return [_row(width, (" Loading schedules from agentcron…", "dim"))]
+    if result.error:
+        return [_row(width, (" Schedules unavailable: ", "error"), (result.error, "error"))]
+    if not result.jobs:
+        return [_row(width, (" No agentcron schedules yet", "dim"))]
+    open_counts: dict[str, int] = {}
+    for task in board.tasks:
+        if task.status != "done" and task.job:
+            open_counts[task.job] = open_counts.get(task.job, 0) + 1
+    jobs = list(board.schedules)
+    if not jobs:
+        return [_row(width, (f" No schedules in {board.project}", "dim"))]
+    focused = board.focus == "schedules"
+    top = 0
+    if len(jobs) <= budget:
+        shown = jobs
+    elif focused:  # scroll so the chosen schedule stays in view
+        top = max(0, min(board.sched - budget + 1, len(jobs) - budget))
+        shown = jobs[top : top + budget]
+    else:
+        shown = jobs[: budget - 1]
+    name_width = min(max(text_width(job.short) for job in shown), max(8, width // 4))
+    tag_width = min(max(text_width(job.project) for job in shown), max(0, width // 4))
+    rows = []
+    for index, job in enumerate(shown, start=top):
+        style = job_style(job)
+        mark = "●" if style != "dim" else "○"
+        if job.last_state == "running":
+            mark = SPINNER[int(now.timestamp() * 4) % len(SPINNER)]
+        count = open_counts.get(job.name, 0)
+        on = focused and index == board.sched
+        summary_style = "error" if style == "error" else "sel_meta" if on else "dim"
+        rows.append(
+            _row(
+                width,
+                ("▎", "sel_bar") if on else (" ", "normal"),
+                (f"{mark} ", style),
+                (
+                    pad(job.project, tag_width) + "  " if tag_width else "",
+                    "sel_tag" if on else "tag",
+                ),
+                (pad(job.short, name_width) + "  ", "selected" if on else "bold"),
+                (job_summary(job, now, result), "warn" if style == "warn" else summary_style),
+                (f" · {count} open" if count else "", "accent"),
+                ("", "selected" if on else "normal"),
+            )
+        )
+    if len(shown) < len(jobs) and not focused:
+        rows.append(_row(width, (f"   +{len(jobs) - len(shown)} more schedules", "dim")))
+    return rows
+
+
+def card_meta(task: Task) -> str:
+    """Where a card came from, next to its project tag: <project>-<task> shows as <task>."""
+    source = short_name(task.job, task.project) if task.job else "by hand"
+    return f"{source} ×{task.seen}" if task.seen > 1 else source
+
+
+def _card_lines(
+    task: Task, on: bool, compact: bool, comments: int = 0, now: dt.datetime | None = None
+) -> tuple[Row, Row]:
+    seen = f" ×{task.seen}" if compact and task.seen > 1 else ""
+    meta, tag = ("sel_meta", "sel_tag") if on else ("dim", "tag")
+    info: Row = [(f"#{task.id} ", meta)]
+    if task.agent in AGENT_LABELS:
+        mark = "●"
+        if task.agent == "working" and now is not None:
+            mark = SPINNER[int(now.timestamp() * 4) % len(SPINNER)]
+        info += [(f"{mark} {AGENT_LABELS[task.agent]}", "warn"), (" · ", meta)]
+    if task.project:
+        info += [(task.project, tag), (" · ", meta)]
+    info.append((card_meta(task), meta))
+    if comments:
+        info.append((f" · ✎{comments}", meta))
+    if on:
+        return (
+            [("▎", "sel_bar"), (task.title, "selected"), (seen, "sel_meta")],
+            [("▎", "sel_bar"), *info],
+        )
+    return [(f" {task.title}", "normal"), (seen, "dim")], [(" ", "normal"), *info]
+
+
+def _column_rows(
+    board: Board, index: int, width: int, height: int, now: dt.datetime | None = None
+) -> list[Row]:
+    cards = board.column(index)
+    active = index == board.col
+    label = STATUS_LABELS[STATUSES[index]]
+    rows = [
+        _row(
+            width,
+            (f" {label} ", "active" if active else "heading"),
+            (str(len(cards)), "accent" if active else "dim"),
+        )
+    ]
+    if height >= 6:
+        rows.append(_row(width, ("─" * width, "line_on" if active else "line")))
+    body = height - len(rows)
+    if body <= 0:
+        return rows[:height]
+    boxed = width >= 12 and body >= 8
+    card_h = 4 if boxed else 2 if body >= 4 else 1
+    visible = max(1, body // card_h)
+    selected = board.rows[index] if cards else -1
+    top = max(0, selected - visible + 1)
+    if not cards:
+        rows.append(_row(width, (" nothing here", "dim")))
+    for row, task in enumerate(cards[top : top + visible], start=top):
+        on = active and row == selected and board.focus == "cards"
+        comments = board.comment_counts.get(task.id, 0)
+        title, meta = _card_lines(task, on, card_h == 1, comments, now)
+        if boxed:
+            pad_style = "selected" if on else "normal"
+            rows += _box(width, "", [[*title, (" ", pad_style)], [*meta, (" ", pad_style)]], on)
+        elif card_h == 2:
+            rows += [_row(width, *title), _row(width, *meta)]
+        else:
+            rows.append(_row(width, *title))
+    while len(rows) < height:
+        rows.append(_row(width))
+    return rows[:height]
+
+
+def _board_rows(board: Board, height: int, now: dt.datetime | None = None) -> list[Row]:
+    width = board.width
+    if width >= COLUMNS * MIN_COLUMN + GAP * (COLUMNS - 1):
+        inner = width - GAP * (COLUMNS - 1)
+        widths = [inner // COLUMNS + (1 if i < inner % COLUMNS else 0) for i in range(COLUMNS)]
+        columns = [_column_rows(board, i, widths[i], height, now) for i in range(COLUMNS)]
+        rows: list[Row] = []
+        for y in range(height):
+            row: Row = []
+            for i, column in enumerate(columns):
+                if i:
+                    row.append((" " * GAP, "normal"))
+                row.extend(column[y])
+            rows.append(row)
+        return rows
+    # Too narrow for four columns: show the active one, with arrows to the others.
+    rows = _column_rows(board, board.col, width, height, now)
+    if rows:
+        left = "‹ " if board.col > 0 else ""
+        right = " ›" if board.col < COLUMNS - 1 else ""
+        label = f"{left}{STATUS_LABELS[STATUSES[board.col]]} {len(board.column(board.col))}"
+        label += f" ({board.col + 1}/{COLUMNS}){right}"
+        rows[0] = _row(width, (f" {label}", "active"))
+    return rows
+
+
+def _label(job: Job) -> str:
+    return "card runner" if is_runner(job.name) else job.short
+
+
+def _running_rows(board: Board, width: int, now: dt.datetime) -> list[Row]:
+    """What is going on now: running and queued runs, or when the next one starts."""
+    result = board.jobs
+    if result is None or (board.jobs_loading and not result.jobs and not result.error):
+        return [_row(width, (" Checking agentcron…", "dim"))]
+    if result.error:
+        return [_row(width, (" Unknown: agentcron is unavailable", "error"))]
+    spin = SPINNER[int(now.timestamp() * 4) % len(SPINNER)]
+    busy = [
+        job
+        for job in board.all_jobs
+        if board.in_project(job.project) and job.last_state in ACTIVE_STATES
+    ]
+    if not busy:
+        upcoming = [
+            (when, job) for job in board.schedules if not job.paused
+            for when in [parse_time(job.next_fire)] if when is not None and when >= now
+        ]  # fmt: skip
+        if not upcoming:
+            return [_row(width, (" Nothing running", "dim"))]
+        when, job = min(upcoming, key=lambda item: item[0])
+        return [
+            _row(
+                width,
+                (" Nothing running", "normal"),
+                (" · next is ", "dim"),
+                (job.project, "tag"),
+                (" " if job.project else "", "dim"),
+                (job.short, "bold"),
+                (f" {relative(when, now)}", "dim"),
+            )
+        ]
+    name_width = min(max(text_width(_label(job)) for job in busy), max(8, width // 4))
+    tag_width = min(max(text_width(job.project) for job in busy), max(0, width // 4))
+    rows = []
+    for job in busy:
+        run = result.run(job.last_run_id)
+        if job.last_state == "queued":
+            what, since = "queued, waiting for the agentcron service", ""
+        else:
+            took_text = running_for(result, job, now)
+            what = f"running for {took_text}" if took_text else "running"
+            since = f" · started {short_time(run.started_at)}" if run else ""
+        trigger = f" · {run.trigger}" if run and run.trigger else ""
+        rows.append(
+            _row(
+                width,
+                (f" {spin if job.last_state == 'running' else '○'} ", "warn"),
+                (pad(job.project, tag_width) + "  " if tag_width else "", "tag"),
+                (pad(_label(job), name_width) + "  ", "bold"),
+                (what, "warn"),
+                (since + trigger, "dim"),
+                (f"  {job.last_run_id}" if job.last_run_id else "", "dim"),
+            )
+        )
+    return rows
+
+
+def run_style(run: Run) -> str:
+    if run.state in FAILED_STATES or run.error:
+        return "error"
+    if run.state == "succeeded":
+        return "ok"
+    return "warn" if run.state in ACTIVE_STATES else "dim"
+
+
+def took(run: Run, now: dt.datetime) -> str:
+    started = parse_time(run.started_at)
+    if started is None:
+        return "-"
+    ended = parse_time(run.ended_at) or (now if run.state == "running" else None)
+    return span(max(0, int((ended - started).total_seconds()))) if ended else "-"
+
+
+def short_time(value: str) -> str:
+    when = parse_time(value)
+    return when.astimezone().strftime("%a %d %b %H:%M") if when else "-"
+
+
+def _history_rows(board: Board, height: int, now: dt.datetime) -> list[Row]:
+    """The run history in a frame, when there is room for one."""
+    if board.width < 20 or height < 4:
+        return _history_body(board, board.width, height, now)
+    body = _history_body(board, board.width - 2, height - 2, now)
+    count = len(board.history.runs) if board.history else 0
+    return _box(board.width, f"Runs · {count}" if count else "Runs", body)
+
+
+def _history_body(board: Board, width: int, height: int, now: dt.datetime) -> list[Row]:
+    history = board.history
+    if history is None or height <= 0:
+        return []
+    projects = {run.id: board.job_project(run.job) for run in history.runs}
+    shorts = {
+        run.id: "card runner" if is_runner(run.job) else short_name(run.job, projects[run.id])
+        for run in history.runs
+    }
+    names = min(max(8, max(map(text_width, shorts.values()), default=8)), max(8, width // 4))
+    tags = min(max(7, max(map(text_width, projects.values()), default=7)), max(7, width // 4))
+    columns = f"   {'Started':<16}  {'Took':<8}  {'State':<10}  {'Exit':<4}  "
+    columns += pad("Project", tags) + "  " + pad("Schedule", names)
+    rows = [_row(width, (columns + "  Trigger   Run", "heading"))]
+    if history.error:
+        return [*rows, _row(width, (f" Runs unavailable: {history.error}", "error"))]
+    if not history.runs:
+        text = " Loading runs from agentcron…" if history.loading else " No runs yet"
+        return [*rows, _row(width, (text, "dim"))]
+    visible = max(1, height - 1)
+    top = max(0, min(history.row - visible + 1, len(history.runs) - visible))
+    for index, run in enumerate(history.runs[top : top + visible], start=top):
+        on = index == history.row
+        style = run_style(run)
+        mark = SPINNER[int(now.timestamp() * 4) % len(SPINNER)] if run.state == "running" else "●"
+        text, meta = ("selected", "sel_meta") if on else ("normal", "dim")
+        rows.append(
+            _row(
+                width,
+                ("▎", "sel_bar") if on else (" ", "normal"),
+                (f" {mark} ", style),
+                (f"{short_time(run.started_at or run.scheduled_for):<16}  ", text),
+                (f"{took(run, now):<8}  ", text),
+                (f"{run.state:<10}  ", style),
+                (f"{run.exit_code or '-':<4}  ", text),
+                (pad(projects[run.id] or "-", tags) + "  ", "sel_tag" if on else "tag"),
+                (pad(shorts[run.id], names) + "  ", text),
+                (f"{run.trigger or '-':<8}  ", meta),
+                (run.id + (f"  {run.error}" if run.error else ""), meta),
+            )
+        )
+    return rows
+
+
+def _header(board: Board) -> Row:
+    open_count = sum(1 for t in board.tasks if t.status != "done" and board.in_project(t.project))
+    busy = sum(
+        1 for job in board.all_jobs if board.in_project(job.project) and job.last_state == "running"
+    )
+    right = f"{busy} running · {open_count} open" if busy else f"{open_count} open"
+    if board.filter:
+        right = f"filter “{board.filter}” · {right}"
+    left: list[Segment] = [(" ■ ", "accent"), ("wttr", "title")]
+    if board.project:
+        left += [("  project ", "dim"), (board.project, "tag")]
+    left += [("   a ", "key"), ("ask wttr", "dim")]
+    if board.mode is Mode.RUNS and board.history is not None:
+        title = f"Runs of {board.history.job}" if board.history.job else "Runs of every schedule"
+        left = [(" ■ ", "accent"), (title, "title")]
+        count = len(board.history.runs)
+        right = f"{board.history.row + 1}/{count}" if count else ""
+        if board.history.loading and count:
+            right = f"reloading… {right}"
+    elif board.pager is not None:
+        left = [(" ■ ", "accent"), (board.pager.title, "title")]
+        lines = board.pager_lines()
+        last = min(len(lines), board.pager.offset + board.pager_height())
+        right = f"{last}/{len(lines)}"
+        if board.pager.live:
+            right = f"● live{' · following' if board.pager.follow else ''} · {right}"
+    used = sum(text_width(clean_line(t)) for t, _ in left)
+    room = board.width - text_width(right) - 1
+    if room < used + 1:
+        return _row(board.width, *left)
+    return _row(board.width, *left, (" " * (room - used), "normal"), (right + " ", "dim"))
+
+
+def _hints(width: int, hints: tuple[tuple[str, str], ...]) -> Row:
+    segments: list[Segment] = [(" ", "normal")]
+    for key, label in hints:
+        segments += [(key, "key"), (f" {label}   ", "dim")]
+    return _row(width, *segments)
+
+
+def _footer(board: Board) -> Row:
+    width = board.width
+    if board.mode is Mode.FILTER:
+        return _row(width, (" /", "key"), (board.input + "▏", "normal"))
+    if board.mode is Mode.NEW:
+        return _row(width, (" New card title: ", "key"), (board.input + "▏", "normal"))
+    if board.mode in (Mode.COMMENT, Mode.CHANGE):
+        label = f" Comment on #{board.comment_on}: "
+        if board.mode is Mode.CHANGE:
+            label = f" Change {board.change_job}: "
+        room = max(1, width - text_width(label) - 2)
+        shown = board.input[-room:]  # keep the end in view while typing
+        return _row(width, (label, "key"), (shown + "▏", "normal"))
+    if board.mode is Mode.CONFIRM and board.confirm is not None:
+        return _row(width, (f" {board.confirm.question} ", "warn"), ("y", "key"), ("/N", "dim"))
+    if board.message:
+        return _row(width, (f" {board.message}", "warn"))
+    if board.mode is Mode.PAGER:
+        pager = board.pager
+        if pager is not None and pager.task_id:
+            return _hints(width, CARD_PAGER_HINTS)
+        if pager is not None and pager.proposal:
+            return _hints(width, PROPOSAL_HINTS)
+        return _hints(width, JOB_PAGER_HINTS if pager and pager.job else PAGER_HINTS)
+    if board.mode is Mode.RUNS:
+        return _hints(width, RUNS_HINTS)
+    return _hints(width, SCHEDULE_HINTS if board.focus == "schedules" else HINTS)
+
+
+def render(board: Board, now: dt.datetime) -> list[Row]:
+    width, height = board.width, board.height
+    if width <= 0 or height <= 0:
+        return []
+    if height == 1:
+        return [_footer(board)]
+    rows = [_header(board)]
+    spacious = board.spacious
+    if spacious:
+        rows.append(_row(width))
+    if board.pager is not None and board.mode is not Mode.RUNS:
+        lines = board.pager_lines()
+        offset = board.pager.offset
+        rows += [_row(width, *line) for line in lines[offset : offset + board.pager_height()]]
+    elif board.mode is Mode.RUNS:
+        rows += _history_rows(board, height - len(rows) - 1, now)
+    else:
+        middle = height - len(rows) - (2 if spacious else 1)
+        wanted = len(board.jobs.jobs) if board.jobs and board.jobs.jobs else 1
+        running: list[Row] = []
+        if middle >= 20 and width >= 24:
+            busy = sum(
+                1
+                for job in board.all_jobs
+                if board.in_project(job.project) and job.last_state in ACTIVE_STATES
+            )  # card runners too, as the rows below show
+            inner = _running_rows(board, width - 2, now)[:3]
+            running = _box(width, f"Running now · {busy}" if busy else "Running now", inner)
+            running.append(_row(width))
+        rows += running
+        middle -= len(running)
+        if middle >= 14 and width >= 24:
+            budget = min(wanted, max(1, middle // 3 - 2))
+            inner = _schedule_rows(board, width - 2, budget, now)
+            schedules = _box(width, "Schedules", inner, on=board.focus == "schedules")
+            schedules.append(_row(width))
+        else:
+            small = middle < 6 and not (board.focus == "schedules" and middle >= 2)
+            budget = 0 if small else min(wanted, max(1, middle // 3))
+            schedules = _schedule_rows(board, width, budget, now)
+        rows += schedules
+        rows += _board_rows(board, middle - len(schedules), now)
+    while len(rows) < height - 1:
+        rows.append(_row(width))
+    rows.append(_footer(board))
+    return rows[:height]
