@@ -1,6 +1,6 @@
 [project]
 name = "wttr"
-version = "0.1.0"
+dynamic = ["version"]  # from src/wttr/__init__.py
 description = "Schedule a repository's agent skills and run their work from one terminal board"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -18,6 +18,9 @@ dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
 [build-system]
 requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/wttr/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/wttr"]
