@@ -170,7 +170,9 @@ class AskQuestion:
 
 @dataclass(frozen=True)
 class OpenAsk:
-    """Show the conversation with wttr."""
+    """Show the conversation with wttr; typing: with the question box open on top of it."""
+
+    typing: bool = False
 
 
 @dataclass(frozen=True)
@@ -228,7 +230,8 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("/", "filter tickets; enter keeps it, esc clears it"),
             ("P", "show one project, the next, … then all again"),
             ("r", "reload tickets and schedules"),
-            ("v", "run history of every schedule"),
+            ("w", "watch what is running now: its live log"),
+            ("v", "all runs, newest first: schedules, ticket runners, ask wttr"),
             ("tab  s", "switch between the tickets and the schedules"),
             ("?", "this help"),
             ("q", "quit"),
@@ -668,14 +671,30 @@ class Board:
                 self.message = f"{job.name} has no run going on"
         return None
 
+    def watch(self) -> Effect | None:
+        """w: the live log (the agent's chat) of what is running now."""
+        busy = [
+            job for job in self.all_jobs
+            if self.in_project(job.project) and job.last_state == "running" and job.last_run_id
+        ]  # fmt: skip
+        if not busy:
+            self.message = "Nothing running now"
+            return None
+        if len(busy) > 1:
+            self.message = f"{len(busy)} runs going on: pick one, enter shows it live"
+            return OpenRuns("")
+        return OpenLog(busy[0].last_run_id)
+
     def _normal(self, key: str) -> Effect | None:
         self.message = ""
         if key == "P":
             self.cycle_project()
             return None
         if key == "a":
-            self.mode, self.input = Mode.ASK, ""
-            return None
+            # The conversation underneath, so earlier answers are always one key away.
+            return OpenAsk(typing=True)
+        if key == "w":
+            return self.watch()
         if key in ("tab", "s"):
             if self.focus == "schedules":
                 self.focus = "tickets"

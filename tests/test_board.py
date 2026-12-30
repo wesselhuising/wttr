@@ -546,20 +546,41 @@ def test_d_closes_and_x_deletes_also_from_the_details(board: Board) -> None:
     assert board.message == "#9 is already done"
 
 
-def test_a_opens_the_question_box(board: Board) -> None:
-    assert press(board, "a", "h", "i", "?") == [None] * 4
-    assert board.mode is Mode.ASK and board.input == "hi?"
-    assert press(board, "enter") == [AskQuestion("hi?")] and board.mode is Mode.NORMAL
-    press(board, "a")
-    assert press(board, "esc") == [None] and board.mode is Mode.NORMAL
+def ask(board: Board) -> None:
+    """a, as the Controller carries it out: the conversation, the question box on top."""
+    assert press(board, "a") == [OpenAsk(typing=True)]
+    board.open_pager("Ask wttr", [], ask=True)
+    board.mode, board.input = Mode.ASK, ""
+
+
+def test_a_opens_the_conversation_with_the_question_box(board: Board) -> None:
+    ask(board)
+    assert press(board, "h", "i", "?") == [None] * 3 and board.input == "hi?"
+    assert press(board, "enter") == [AskQuestion("hi?")] and board.mode is Mode.PAGER
+    press(board, "a")  # in the conversation: a asks again
+    assert press(board, "esc") == [None] and board.mode is Mode.PAGER  # the answers stay
     press(board, "a")
     assert press(board, "enter") == [None] and board.message == "Nothing asked"
-    press(board, "a")
-    assert press(board, "up") == [OpenAsk()]
+    press(board, "q")
     board.set_jobs(JobsResult((Job("shop-ci"),)))
     board.focus = "schedules"
-    press(board, "a")
-    assert board.mode is Mode.ASK
+    assert press(board, "a") == [OpenAsk(typing=True)]
+
+
+def test_w_watches_what_is_running(board: Board) -> None:
+    board.set_jobs(JobsResult((Job("shop-ci"),)))
+    assert press(board, "w") == [None] and board.message == "Nothing running now"
+    board.set_jobs(JobsResult((Job("shop-ci", last_state="running", last_run_id="r9"),)))
+    assert press(board, "w") == [OpenLog("r9")]
+    board.set_jobs(
+        JobsResult(
+            (
+                Job("shop-ci", last_state="running", last_run_id="r9"),
+                Job("shop-tickets", last_state="running", last_run_id="r8"),
+            )
+        )
+    )
+    assert press(board, "w") == [OpenRuns("")] and "2 runs" in board.message
 
 
 def test_conversation_keys(board: Board) -> None:

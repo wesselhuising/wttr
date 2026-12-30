@@ -244,7 +244,7 @@ def test_running_schedule_shows_time_and_spinner() -> None:
 
 def test_history_view() -> None:
     out = text(render(make(140, 20, Mode.RUNS), NOW))
-    assert "Runs of every schedule" in out and "1/2" in out
+    assert "All runs" in out and "1/2" in out
     assert "running" in out and "2m 30s" in out  # still going: counts up
     assert "failed" in out and "3m 5s" in out and "exit 1" in out
     assert "r_9" in out and "manual" in out
