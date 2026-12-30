@@ -192,6 +192,24 @@ wttr comment 12 "Use the staging key" [--done | --ask]
 wttr next [--project shop]     # what a ticket runner calls: claim the oldest queued ticket
 ```
 
+## Without the board: wttr serve
+
+The board starts a ticket runner when tickets wait in To do, and wttr-ask when you ask
+something, but only while it is open. `wttr serve` does the same without the board:
+every 30 seconds it starts the runner of each project with queued tickets, starts
+wttr-ask while questions wait, and keeps their answers.
+
+```sh
+wttr service install      # keep it running: a launchd agent (macOS) or systemd user unit
+wttr service status
+wttr service uninstall
+```
+
+Like agentcron's service, it keeps the PATH it was installed with, so install it from a
+shell where `agentcron` and your agent CLI work. While it runs, an open board leaves these
+starts to it; keys you press (`S`, `R`, `a`) still act at once. On macOS its log is
+`~/.local/share/wttr/serve.log`.
+
 ## Agents
 
 | | Setup session (`init`) | Scheduled jobs | Permission rules | Live view |
