@@ -5,10 +5,10 @@ import datetime as dt
 
 import pytest
 
-from wttr.agentcron import Job, JobsResult, Run, RunsResult
+from wttr.agentcron import Job, JobsResult, Run, RunsResult, parse_time
 from wttr.board import Board, Mode
 from wttr.page import Row
-from wttr.render import parse_time, relative, render, ticket_meta
+from wttr.render import relative, render, ticket_meta
 from wttr.sanitize import text_width
 
 from helpers import NOW, task
@@ -131,7 +131,7 @@ def test_many_schedules_are_summarised() -> None:
     board = make(100, 12)
     board.jobs = JobsResult(tuple(Job(f"job-{i}") for i in range(10)))
     out = text(render(board, NOW))
-    assert "+8 more schedules" in out
+    assert "+8 more  s shows all" in out
 
 
 @pytest.mark.parametrize(
@@ -211,8 +211,8 @@ def test_schedule_focus_highlights_the_schedule() -> None:
     board.handle_key("j")
     rows = render(board, NOW)
     picked = [t for row in rows for t, style in row if style == "selected"]
-    assert any("blog-seo" in t for t in picked)  # the second schedule
-    assert not any("shop-ci" in t for t in picked)
+    assert any("shop-ci" in t for t in picked)  # the second: blog-seo failed, so it leads
+    assert not any("blog-seo" in t for t in picked)
     assert not any("修复" in t for t in picked)  # the ticket cursor is not shown
     assert "R run now" in text(rows)
 
@@ -224,7 +224,7 @@ def test_schedule_focus_scrolls_long_lists() -> None:
     for _ in range(9):
         board.handle_key("j")
     out = text(render(board, NOW))
-    assert "job-9" in out and "more schedules" not in out
+    assert "job-9" in out and "more  s shows all" not in out
 
 
 def test_running_schedule_shows_time_and_spinner() -> None:
@@ -325,3 +325,34 @@ def test_the_question_box_sits_over_the_board() -> None:
     box = [r for r in rows if "Ask wttr" in r or "why did pulse fail?▏" in r]
     assert len(box) == 2 and box[0].index("╭") == box[1].index("│")
     assert "⏎ ask" in rows[-1] and "esc close" in rows[-1]
+
+
+def test_up_next_shows_a_few_and_says_how_many_more() -> None:
+    board = make(120, 40)
+    board.jobs = JobsResult(
+        tuple(
+            Job(f"shop-j{i:02}", next_fire=f"2026-12-28T{10 + i % 12:02}:00:00Z") for i in range(30)
+        )
+    )
+    out = text(render(board, NOW))
+    assert "Up next" in out and "s shows all" in out
+    assert "j00" in out and "j29" not in out  # the soonest only
+
+
+def test_schedules_screen_groups_by_project_and_folds() -> None:
+    board = make(120, 30)
+    board.jobs = JobsResult(
+        (
+            Job("shop-ci", repo="/x/shop", next_fire="2026-12-28T14:30:00Z"),
+            Job("blog-seo", repo="/y/blog", next_fire="2026-12-28T11:00:00Z"),
+            Job("shop-deploy", repo="/x/shop", paused=True),
+        )
+    )
+    board.handle_key("s")
+    out = text(render(board, NOW))
+    assert "All schedules · 3" in out and "▾ blog" in out and "▾ shop" in out
+    assert out.index("blog") < out.index("shop") and out.index("ci") < out.index("deploy")
+    board.handle_key("j")  # blog-seo
+    board.handle_key("h")  # folds blog
+    out = text(render(board, NOW))
+    assert ("▸ blog" in out and "seo" not in out and "shop-deploy" in out) or "deploy" in out

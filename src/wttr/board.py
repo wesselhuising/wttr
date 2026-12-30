@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Union
 
-from .agentcron import ACTIVE_STATES, Job, JobsResult, Run, RunsResult
+from .agentcron import ACTIVE_STATES, FAILED_STATES, Job, JobsResult, Run, RunsResult, parse_time
 from .page import KEY_WIDTH, Row, Section, layout, plain
 from .storage import MAX_COMMENT, MAX_QUESTION, MAX_TITLE, STATUS_LABELS, STATUSES, Task
 
@@ -65,6 +65,7 @@ class Mode(enum.Enum):
     CONFIRM = "confirm"
     PAGER = "pager"
     RUNS = "runs"
+    SCHEDULES = "schedules"  # the full list of schedules, by project
     COMMENT = "comment"
     CHANGE = "change"
     ASK = "ask"  # the question box (a)
@@ -232,13 +233,14 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("r", "reload tickets and schedules"),
             ("w", "watch what is running now: its live log"),
             ("v", "all runs, newest first: schedules, ticket runners, ask wttr"),
-            ("tab  s", "switch between the tickets and the schedules"),
+            ("tab", "switch between the tickets and the Up next box"),
+            ("s", "every schedule, by project: fold, filter, act on one"),
             ("?", "this help"),
             ("q", "quit"),
         ),
     ),
     (
-        "Schedules (after tab)",
+        "Up next (after tab)",
         (
             ("j / k", "next / previous schedule"),
             ("enter", "details: settings, next fires and recent runs"),
@@ -249,6 +251,18 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("v", "its run history"),
             ("e", "change it: ask Claude, see the diff, y applies"),
             ("esc  tab", "back to the tickets"),
+        ),
+    ),
+    (
+        "All schedules (s)",
+        (
+            ("j / k  g / G", "next / previous / first / last row"),
+            ("h  l", "fold / unfold the project"),
+            ("enter", "a schedule's details; on a project, fold or unfold it"),
+            ("za  zM  zR", "toggle this project / fold all / unfold all"),
+            ("/", "filter by name or project; esc clears it"),
+            ("R  p  o  v  e  c", "run now, pause, last log, runs, change, cancel"),
+            ("q  s", "back to the board"),
         ),
     ),
     (
@@ -298,6 +312,34 @@ class Pager:
 
 
 @dataclass
+class ScheduleList:
+    """The schedules screen (s): every schedule, grouped by project, folds and a filter."""
+
+    row: int = 0
+    folded: set[str] = field(default_factory=set)
+    filter: str = ""
+    typing: bool = False  # / pressed: keys go to the filter
+    z: bool = False  # z pressed: the next key is a fold command (za, zM, zR)
+
+
+@dataclass(frozen=True)
+class ListRow:
+    """One row of the schedules screen: a project's header, or one of its schedules."""
+
+    project: str
+    job: Job | None = None
+
+
+def upcoming(job: Job) -> tuple[int, float]:
+    """Up next order: a failed last run first (it needs you), then by next run; schedules
+    without one (paused, on demand) last. Ties keep agentcron's order (sorted is stable)."""
+    when = None if job.paused else parse_time(job.next_fire)
+    if job.error or job.last_state in FAILED_STATES:
+        return 0, when.timestamp() if when else 0.0
+    return (1, when.timestamp()) if when else (2, 0.0)
+
+
+@dataclass
 class History:
     """The run history view: recent runs of one schedule, or of all."""
 
@@ -330,6 +372,7 @@ class Board:
     focus: str = "tickets"  # or "schedules"
     sched: int = 0
     history: History | None = None
+    listing: ScheduleList | None = None
     project: str = ""  # show only this project; "" shows all
     comment_on: int = 0  # the ticket a comment being typed is for
     change_job: str = ""  # the schedule a change request being typed is for
@@ -386,6 +429,8 @@ class Board:
             self.mode = Mode.PAGER
         elif self.history is not None:
             self.mode = Mode.RUNS
+        elif self.listing is not None:
+            self.mode = Mode.SCHEDULES
         else:
             self.mode = Mode.NORMAL
 
@@ -397,8 +442,34 @@ class Board:
     def schedules(self) -> tuple[Job, ...]:
         """The schedules shown: those of the chosen project, or all; ticket runners are not."""
         return tuple(
-            job for job in self.all_jobs if self.in_project(job.project) and not is_hidden(job.name)
+            sorted(
+                (
+                    job
+                    for job in self.all_jobs
+                    if self.in_project(job.project) and not is_hidden(job.name)
+                ),
+                key=upcoming,
+            )
         )
+
+    def list_rows(self) -> list[ListRow]:
+        """The schedules screen's rows: each project's header, then its schedules unless folded."""
+        listing = self.listing or ScheduleList()
+        needle = listing.filter.lower()
+        groups: dict[str, list[Job]] = {}
+        for job in self.schedules:
+            if needle and needle not in f"{job.project} {job.name}".lower():
+                continue
+            groups.setdefault(job.project, []).append(job)
+        rows: list[ListRow] = []
+        for project in sorted(groups, key=lambda name: (name == "", name.lower())):
+            rows.append(ListRow(project))
+            if project not in listing.folded or needle:
+                rows += [ListRow(project, job) for job in groups[project]]
+        return rows
+
+    def list_height(self) -> int:
+        return self.history_height()
 
     def cycle_project(self) -> None:
         names = self.projects
@@ -579,6 +650,7 @@ class Board:
             Mode.CONFIRM: self._confirm_key,
             Mode.PAGER: self._pager_key,
             Mode.RUNS: self._runs_key,
+            Mode.SCHEDULES: self._list_key,
             Mode.COMMENT: self._comment_key,
             Mode.CHANGE: self._change_key,
             Mode.ASK: self._ask_key,
@@ -659,7 +731,13 @@ class Board:
         elif job is None:
             self.focus = "tickets"
             self.message = "No schedules"
-        elif key == "enter":
+        else:
+            return self._job_key(job, key)
+        return None
+
+    def _job_key(self, job: Job, key: str) -> Effect | None:
+        """What a key does to one schedule, in the Up next box and on the schedules screen."""
+        if key == "enter":
             return OpenSchedule(job.name)
         elif key == "v":
             return OpenRuns(job.name)
@@ -682,6 +760,102 @@ class Board:
             else:
                 self.message = f"{job.name} has no run going on"
         return None
+
+    def open_listing(self) -> None:
+        """s: the schedules screen, on the schedule chosen in the Up next box if there is one."""
+        if self.listing is None:
+            self.listing = ScheduleList()
+        chosen = self.selected_job if self.focus == "schedules" else None
+        rows = self.list_rows()
+        if chosen is not None:
+            names = [row.job.name if row.job else "" for row in rows]
+            if chosen.name in names:
+                self.listing.row = names.index(chosen.name)
+        self.listing.row = max(0, min(self.listing.row, len(rows) - 1))
+        self.mode = Mode.SCHEDULES
+
+    def _list_key(self, key: str) -> Effect | None:
+        listing = self.listing
+        if listing is None:
+            self.mode = Mode.NORMAL
+            return None
+        self.message = ""
+        if listing.typing:
+            if key in ("enter", "esc"):
+                listing.typing = False
+                if key == "esc":
+                    listing.filter = ""
+            elif key == "backspace":
+                listing.filter = listing.filter[:-1]
+            elif len(key) == 1:
+                listing.filter += key
+            listing.row = 0
+            return None
+        rows = self.list_rows()
+        last = len(rows) - 1
+        if listing.z:
+            listing.z = False
+            projects = {row.project for row in rows}
+            if key == "M":
+                listing.folded |= projects
+            elif key == "R":
+                listing.folded.clear()
+            elif key in ("a", "c", "o") and rows:
+                project = rows[min(listing.row, last)].project
+                fold = key == "c" or (key == "a" and project not in listing.folded)
+                (listing.folded.add if fold else listing.folded.discard)(project)
+            self._list_to_project(rows)
+            return None
+        row = rows[listing.row] if 0 <= listing.row <= last else None
+        page = self.list_height()
+        if key in ("j", "down"):
+            listing.row = min(listing.row + 1, last)
+        elif key in ("k", "up"):
+            listing.row = max(0, listing.row - 1)
+        elif key == "g":
+            listing.row = 0
+        elif key == "G":
+            listing.row = max(0, last)
+        elif key in (" ", "f", "pagedown"):
+            listing.row = max(0, min(listing.row + page, last))
+        elif key in ("b", "pageup"):
+            listing.row = max(0, listing.row - page)
+        elif key == "z":
+            listing.z = True
+        elif key == "/":
+            listing.typing, listing.filter = True, ""
+        elif key in ("q", "s") or (key == "esc" and not listing.filter):
+            self.listing = None
+            self._back()
+        elif key == "esc":
+            listing.filter, listing.row = "", 0
+        elif row is None:
+            self.message = "No schedules" + (f" match “{listing.filter}”" if listing.filter else "")
+        elif key in ("h", "left"):
+            listing.folded.add(row.project)
+            self._list_to_project(rows)
+        elif key in ("l", "right") and row.job is None:
+            listing.folded.discard(row.project)
+        elif key == "enter" and row.job is None:
+            if row.project in listing.folded:
+                listing.folded.discard(row.project)
+            else:
+                listing.folded.add(row.project)
+        elif row.job is not None:
+            return self._job_key(row.job, key)
+        return None
+
+    def _list_to_project(self, before: list[ListRow]) -> None:
+        """After a fold: keep the cursor on the same project's header or schedule."""
+        listing = self.listing
+        if listing is None or not before:
+            return
+        was = before[min(listing.row, len(before) - 1)]
+        rows = self.list_rows()
+        if was in rows:
+            listing.row = rows.index(was)
+        else:
+            listing.row = rows.index(ListRow(was.project)) if ListRow(was.project) in rows else 0
 
     def watch(self) -> Effect | None:
         """w: the live log (the agent's chat) of what is running now."""
@@ -707,7 +881,10 @@ class Board:
             return OpenAsk(typing=True)
         if key == "w":
             return self.watch()
-        if key in ("tab", "s"):
+        if key == "s":
+            self.open_listing()
+            return None
+        if key == "tab":
             if self.focus == "schedules":
                 self.focus = "tickets"
             elif self.schedules:
@@ -960,5 +1137,6 @@ class Board:
         elif key == "r":
             return OpenRuns(history.job)
         elif key in ("q", "esc", "h", "left", "v"):
-            self.history, self.mode = None, Mode.NORMAL
+            self.history = None
+            self._back()
         return None

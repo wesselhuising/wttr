@@ -9,6 +9,7 @@ slow or broken.
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import json
 import os
 import re
@@ -367,3 +368,17 @@ class Client:
         except ValueError:
             return RunsResult(error="agentcron runs --json did not return JSON")
         return RunsResult(parse_runs(out))
+
+
+def parse_time(value: str) -> dt.datetime | None:
+    """Parse agentcron and board timestamps (Python 3.9 cannot read 'Z' or nanoseconds)."""
+    value = value.strip()
+    if not value:
+        return None
+    value = value[:-1] + "+00:00" if value.endswith("Z") else value
+    value = re.sub(r"\.(\d{1,6})\d*", lambda m: "." + m.group(1).ljust(6, "0"), value)
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)

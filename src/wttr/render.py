@@ -8,9 +8,16 @@ from older databases or odd agentcron output cannot reach the terminal unfiltere
 from __future__ import annotations
 
 import datetime as dt
-import re
 
-from .agentcron import ACTIVE_STATES, FAILED_STATES, Job, JobsResult, Run, short_name
+from .agentcron import (
+    ACTIVE_STATES,
+    FAILED_STATES,
+    Job,
+    JobsResult,
+    Run,
+    parse_time,
+    short_name,
+)
 from .board import ASK_JOB, COLUMNS, Board, Mode, is_runner, job_label
 from .page import Row, Segment
 from .page import box as _box
@@ -75,6 +82,18 @@ PAGER_HINTS = (
     ("o", "run log"),
     ("q", "back"),
 )
+LIST_HINTS = (
+    ("j/k", "row"),
+    ("h/l", "fold"),
+    ("⏎", "details"),
+    ("R", "run now"),
+    ("p", "pause"),
+    ("o", "log"),
+    ("/", "filter"),
+    ("zM/zR", "fold all/none"),
+    ("q", "back"),
+)
+UP_NEXT = 5  # schedules the Up next box shows; s shows them all
 RUNS_HINTS = (("j/k", "run"), ("⏎", "log"), ("r", "reload"), ("q", "back"))
 JOB_PAGER_HINTS = (
     ("e", "change with Claude"),
@@ -84,20 +103,6 @@ JOB_PAGER_HINTS = (
     ("o", "last log"),
     ("q", "back"),
 )
-
-
-def parse_time(value: str) -> dt.datetime | None:
-    """Parse agentcron and board timestamps (Python 3.9 cannot read 'Z' or nanoseconds)."""
-    value = value.strip()
-    if not value:
-        return None
-    value = value[:-1] + "+00:00" if value.endswith("Z") else value
-    value = re.sub(r"\.(\d{1,6})\d*", lambda m: "." + m.group(1).ljust(6, "0"), value)
-    try:
-        parsed = dt.datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -217,8 +222,87 @@ def _schedule_rows(board: Board, width: int, budget: int, now: dt.datetime) -> l
             )
         )
     if len(shown) < len(jobs) and not focused:
-        rows.append(_row(width, (f"   +{len(jobs) - len(shown)} more schedules", "dim")))
+        rows.append(
+            _row(
+                width,
+                (f"   +{len(jobs) - len(shown)} more", "dim"),
+                ("  s", "key"),
+                (" shows all", "dim"),
+            )
+        )
     return rows
+
+
+def _listing_rows(board: Board, height: int, now: dt.datetime) -> list[Row]:
+    """The schedules screen: every schedule in a frame, by project, the soonest first."""
+    listing = board.listing
+    if listing is None or height <= 0:
+        return []
+    width = board.width
+    inner = width - 2 if width >= 20 and height >= 4 else width
+    rows = board.list_rows()
+    total = sum(1 for row in rows if row.job is not None) or len(board.schedules)
+    body: list[Row] = []
+    if board.jobs is None or board.jobs.error:
+        body.append(_row(inner, (" Schedules unavailable", "error")))
+    elif not rows:
+        text = f" No schedules match “{listing.filter}”" if listing.filter else " No schedules yet"
+        body.append(_row(inner, (text, "dim")))
+    open_counts: dict[str, int] = {}
+    for task in board.tasks:
+        if task.status != "done" and task.job:
+            open_counts[task.job] = open_counts.get(task.job, 0) + 1
+    jobs_of: dict[str, list[Job]] = {}
+    for job in board.schedules:
+        jobs_of.setdefault(job.project, []).append(job)
+    names = [text_width(row.job.short) for row in rows if row.job]
+    name_width = min(max(names, default=8), max(8, inner // 3))
+    visible = max(1, (height - 2 if inner != width else height))
+    top = max(0, min(listing.row - visible + 1, len(rows) - visible))
+    for index, row in enumerate(rows[top : top + visible], start=top):
+        on = index == listing.row
+        bar = ("▎", "sel_bar") if on else (" ", "normal")
+        if row.job is None:
+            mine = jobs_of.get(row.project, [])
+            failed = sum(1 for job in mine if job_style(job) == "error")
+            busy = sum(1 for job in mine if job.last_state in ACTIVE_STATES)
+            facts = [f"{len(mine)} schedule{'s' if len(mine) != 1 else ''}"]
+            facts += [f"{busy} running"] if busy else []
+            fold = "▸" if row.project in listing.folded and not listing.filter else "▾"
+            body.append(
+                _row(
+                    inner,
+                    bar,
+                    (f"{fold} ", "accent"),
+                    (row.project or "(no project)", "sel_tag" if on else "tag"),
+                    (f"  · {' · '.join(facts)}", "sel_meta" if on else "dim"),
+                    (f" · {failed} failed" if failed else "", "error"),
+                    ("", "selected" if on else "normal"),
+                )
+            )
+            continue
+        job = row.job
+        style = job_style(job)
+        mark = "●" if style != "dim" else "○"
+        if job.last_state == "running":
+            mark = SPINNER[int(now.timestamp() * 4) % len(SPINNER)]
+        count = open_counts.get(job.name, 0)
+        summary_style = "error" if style == "error" else "sel_meta" if on else "dim"
+        body.append(
+            _row(
+                inner,
+                bar,
+                (f"    {mark} ", style),
+                (pad(job.short, name_width) + "  ", "selected" if on else "bold"),
+                (job_summary(job, now, board.jobs), "warn" if style == "warn" else summary_style),
+                (f" · {count} open" if count else "", "accent"),
+                ("", "selected" if on else "normal"),
+            )
+        )
+    if inner == width:
+        return body
+    title = f"All schedules · {total}"
+    return _box(width, title, body, on=True)
 
 
 def ticket_meta(task: Task) -> str:
@@ -476,6 +560,14 @@ def _header(board: Board) -> Row:
         right = f"{board.history.row + 1}/{count}" if count else ""
         if board.history.loading and count:
             right = f"reloading… {right}"
+    elif board.listing is not None and board.pager is None:
+        left = [(" ■ ", "accent"), ("All schedules", "title")]
+        if board.project:
+            left += [("  project ", "dim"), (board.project, "tag")]
+        listed = board.list_rows()
+        right = f"{board.listing.row + 1}/{len(listed)}" if listed else ""
+        if board.listing.filter:
+            right = f"filter “{board.listing.filter}” · {right}"
     elif board.pager is not None:
         left = [(" ■ ", "accent"), (board.pager.title, "title")]
         lines = board.pager_lines()
@@ -527,6 +619,10 @@ def _footer(board: Board) -> Row:
         return _hints(width, JOB_PAGER_HINTS if pager and pager.job else PAGER_HINTS)
     if board.mode is Mode.RUNS:
         return _hints(width, RUNS_HINTS)
+    if board.mode is Mode.SCHEDULES and board.listing is not None:
+        if board.listing.typing:
+            return _row(width, (" /", "key"), (board.listing.filter + "▏", "normal"))
+        return _hints(width, LIST_HINTS)
     return _hints(width, SCHEDULE_HINTS if board.focus == "schedules" else HINTS)
 
 
@@ -546,6 +642,8 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
         rows += [_row(width, *line) for line in lines[offset : offset + board.pager_height()]]
     elif board.mode is Mode.RUNS:
         rows += _history_rows(board, height - len(rows) - 1, now)
+    elif board.listing is not None and board.mode in (Mode.SCHEDULES, Mode.CHANGE, Mode.CONFIRM):
+        rows += _listing_rows(board, height - len(rows) - 1, now)
     else:
         middle = height - len(rows) - (2 if spacious else 1)
         wanted = len(board.jobs.jobs) if board.jobs and board.jobs.jobs else 1
@@ -564,13 +662,13 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
         rows += running
         middle -= len(running)
         if middle >= 14 and width >= 24:
-            budget = min(wanted, max(1, middle // 3 - 2))
+            budget = min(wanted, UP_NEXT + 1, max(1, middle // 3 - 2))
             inner = _schedule_rows(board, width - 2, budget, now)
-            schedules = _box(width, "Schedules", inner, on=board.focus == "schedules")
+            schedules = _box(width, "Up next", inner, on=board.focus == "schedules")
             schedules.append(_row(width))
         else:
             small = middle < 6 and not (board.focus == "schedules" and middle >= 2)
-            budget = 0 if small else min(wanted, max(1, middle // 3))
+            budget = 0 if small else min(wanted, UP_NEXT + 1, max(1, middle // 3))
             schedules = _schedule_rows(board, width, budget, now)
         rows += schedules
         rows += _board_rows(board, middle - len(schedules), now)
