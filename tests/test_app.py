@@ -516,8 +516,9 @@ def test_conversation_newest_first_unless_oldest(tmp_path: Path) -> None:
         task = store.add("t", "Where: here.").task
         store.comment(task.id, "first", author="you")
         store.comment(task.id, "second", author="claude")
-        comments, task = store.comments(task.id), store.get(task.id)
-    assert task is not None
+        comments, found = store.comments(task.id), store.get(task.id)
+    assert found is not None
+    task = found
     now = dt.datetime.now(dt.timezone.utc)
     talk = plain(detail_page(task, [], None, now, comments)[2])
     assert talk[0].startswith("c adds") and talk.index("  second") < talk.index("  first")
