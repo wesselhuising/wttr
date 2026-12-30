@@ -41,6 +41,7 @@ Python 3.9+, standard library only. macOS and Linux.
 ## Install
 
 ```sh
+brew tap wesselhuising/tap && brew trust --tap wesselhuising/tap   # Homebrew asks you to trust a tap once
 brew install wesselhuising/tap/wttr        # agentcron comes with it, pinned (below)
 agentcron service install                  # runs the schedules
 wttr service install                       # starts ticket runners, answers questions, serves the API
