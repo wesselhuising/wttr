@@ -114,6 +114,17 @@ class Plan:
     errors: list[str] = field(default_factory=list)
 
 
+def parse(text: str, where: str = FILE) -> dict[str, Any]:
+    """A manifest from its text (main's, read with git show)."""
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ManifestError(f"{where}: not JSON ({exc})") from None
+    if not isinstance(data, dict):
+        raise ManifestError(f"{where}: expected an object")
+    return data
+
+
 def load(repo: Path) -> dict[str, Any]:
     path = repo / FILE
     try:
@@ -556,15 +567,20 @@ Drafter = Callable[[JobSpec, str], "tuple[str, str]"]
 
 
 def plan(
-    repo: Path, jobs_dir: Path, draft: Drafter, mcp: Callable[[str], Mcp] | None = None
+    repo: Path,
+    jobs_dir: Path,
+    draft: Drafter,
+    mcp: Callable[[str], Mcp] | None = None,
+    data: Mapping[str, Any] | None = None,
 ) -> Plan:
     """Compare what the manifest asks for with the job files there now. Writes nothing.
 
     mcp gives the project's MCP setup from its name (it decides the config file's path).
+    data is the manifest itself, when it does not come from the working copy (main's).
     """
     repo = repo.resolve()
     try:
-        data = load(repo)
+        data = load(repo) if data is None else data
         project = specs(data, repo)[0]
         project, jobs, off = specs(
             data, repo, mcp(project) if mcp else None, base=default_branch(repo)
