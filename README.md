@@ -41,10 +41,17 @@ Python 3.9+, standard library only. macOS and Linux.
 ## Install
 
 ```sh
-brew install contractorkeith/tap/agentcron wesselhuising/tap/wttr
+brew install wesselhuising/tap/wttr        # agentcron comes with it, pinned (below)
 agentcron service install                  # runs the schedules
 wttr service install                       # starts ticket runners, answers questions, serves the API
 ```
+
+wttr's tap installs agentcron **frozen at the version wttr was audited against** (v0.1.0).
+wttr hands your agents to agentcron, so that version was checked: its source was reviewed,
+and all four release binaries were rebuilt from it, each identical byte for byte to the
+published one. A newer agentcron reaches you only after a new audit. Already have agentcron
+from `contractorkeith/tap`? Same binary; swap it once:
+`brew uninstall contractorkeith/tap/agentcron && brew install wesselhuising/tap/agentcron`.
 
 You also need at least one agent CLI, logged in once (run `claude` and follow the prompts)
 so scheduled runs can use it: Claude Code; Codex and OpenCode are experimental, see
