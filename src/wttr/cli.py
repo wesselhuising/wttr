@@ -95,6 +95,12 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--project", help="project name (default: the git repository)")
     add.add_argument("--job", help="schedule name (default: $AGENTCRON_JOB)")
     add.add_argument("--run-id", help="run id (default: $AGENTCRON_RUN_ID)")
+    add.add_argument(
+        "--todo",
+        action="store_true",
+        help="straight into To do for the project's ticket runner (when it needs nothing "
+        "from the owner and the project's wttr.json allows it)",
+    )
 
     ls = sub.add_parser("list", help="list tasks")
     ls.add_argument("--status", type=_status, help=f"one of: {', '.join(STATUSES)}")
@@ -151,7 +157,16 @@ def cmd_add(args: argparse.Namespace, store: Store) -> int:
     project = args.project if args.project is not None else detect_project()
     result = store.add(args.title, args.body, project=project, job=job, run_id=run_id)
     task = result.task
-    if result.created:
+    if args.todo and task.status == "inbox" and task.agent == "" and project:
+        store.comment(
+            task.id,
+            "Put straight into To do: it needs nothing from you.",
+            author=job or "wttr",
+            run_id=run_id,
+        )
+        task = store.start(task.id)
+        _say(f"Filed #{task.id} in To do for {project}'s ticket runner: {task.title}")
+    elif result.created:
         _say(f"Filed #{task.id} in Inbox: {task.title}")
     else:
         _say(
