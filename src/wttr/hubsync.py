@@ -118,7 +118,10 @@ class Sync:
         now = self.clock()
         full = digest != self._sent or now - self._sent_at >= FULL_EVERY
         body: dict[str, Any] = {"version": __version__}
-        body.update({"board": snapshot} if full else {"unchanged": True})
+        if full:
+            body["board"] = snapshot
+        else:
+            body["unchanged"] = True
         try:
             self.send(hub["url"], hub["token"], body)
         except (urllib.error.URLError, OSError, ValueError) as exc:

@@ -6,7 +6,18 @@
   ],
   "allow": [],
   "deny": [],
-  "schedules": {},
+  "schedules": {
+    "issues": {
+      "skill": "github-issues",
+      "cron": "17 8 * * *",
+      "enabled": true,
+      "timeout": "10m",
+      "tickets": "inbox",
+      "allow": [
+        "Bash(python3 .claude/skills/github-issues/sync.py)"
+      ]
+    }
+  },
   "runner": {
     "enabled": true,
     "ship": "pr",
