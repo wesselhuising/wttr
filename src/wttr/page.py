@@ -7,6 +7,7 @@ agentcron reaches the terminal unfiltered.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from .sanitize import clean_line, fit, text_width, wrap
@@ -66,6 +67,74 @@ def kv(key: str, value: str, style: str = "normal", *extra: Segment) -> Line:
 
 def text_lines(text: str, style: str = "normal") -> list[Line]:
     return [[(line, style)] for line in text.splitlines()]
+
+
+# A sentence that starts with a label ("Where: ...", "Smallest fix: ..."): agents often write
+# a whole report as one paragraph of these.
+_LABEL_START = re.compile(r"(?<=[.;!?])\s+(?=[A-Z][a-z]+(?: [a-z]+){0,2}: )")
+_LABEL = re.compile(r"([A-Z][A-Za-z]+(?: [a-z]+){0,2}): +(\S.*)")
+_BULLET = re.compile(r"(\s*)(?:[-*+•]|(\d+)[.)]) +(\S.*)")
+_HEADING = re.compile(r"#{1,6} +(.*?)[ #]*")
+_BOLD = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
+_CODE = re.compile(r"`([^`]+)`")
+
+
+def _plain(text: str) -> str:
+    """Without markdown's markers: the board shows the words, not the stars."""
+    return _CODE.sub(r"\1", _BOLD.sub(lambda m: m.group(1) or m.group(2), text))
+
+
+def markdown_lines(text: str, indent: str = "") -> list[Line]:
+    """Text an agent wrote, as board lines: headings, lists, labels, code blocks, paragraphs.
+
+    A bullet or a label is the line's first segment, so wrapping hangs the rest under its
+    own start (see _wrapped). Paragraphs keep one empty line between them.
+    """
+    lines: list[Line] = []
+
+    def gap() -> None:
+        if lines and lines[-1]:
+            lines.append([])
+
+    code = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            code = not code
+            continue
+        if code:
+            lines.append([(indent + "  ", "normal"), (raw.rstrip() or " ", "dim")])
+            continue
+        if not stripped:
+            gap()
+            continue
+        heading = _HEADING.fullmatch(stripped)
+        if heading:
+            gap()
+            lines.append([(indent + _plain(heading.group(1)), "title")])
+            continue
+        bullet = _BULLET.fullmatch(raw)
+        if bullet:
+            depth = "  " * (len(bullet.group(1).expandtabs(4)) // 2)
+            mark = f"{bullet.group(2)}." if bullet.group(2) else "•"
+            lines.append(
+                [(f"{indent}{depth}{mark} ", "accent"), (_plain(bullet.group(3)), "normal")]
+            )
+            continue
+        parts = _LABEL_START.split(_plain(stripped))
+        for part in parts:
+            label = _LABEL.fullmatch(part)
+            if label and len(parts) > 1:
+                gap()
+            if label:
+                lines.append(
+                    [(f"{indent}{label.group(1)}: ", "accent"), (label.group(2), "normal")]
+                )
+            else:
+                lines.append([(indent + part, "normal")])
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
 
 
 def plain(section: Section) -> list[str]:

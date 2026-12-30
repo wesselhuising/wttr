@@ -503,3 +503,25 @@ def test_queued_tickets_keep_the_runner_going(store: Store) -> None:
     c.request_jobs(force=True)
     c.poll()
     assert client.calls.count("run shop-tickets") == 1  # never loop on a failing runner
+
+
+def test_conversation_newest_first_unless_oldest(tmp_path: Path) -> None:
+    import datetime as dt
+
+    from wttr.app import detail_page
+    from wttr.page import plain
+    from wttr.paths import oldest_first
+
+    with Store(tmp_path / "b.db") as store:
+        task = store.add("t", "Where: here.").task
+        store.comment(task.id, "first", author="you")
+        store.comment(task.id, "second", author="claude")
+        comments, found = store.comments(task.id), store.get(task.id)
+    assert found is not None
+    task = found
+    now = dt.datetime.now(dt.timezone.utc)
+    talk = plain(detail_page(task, [], None, now, comments)[2])
+    assert talk[0].startswith("c adds") and talk.index("  second") < talk.index("  first")
+    talk = plain(detail_page(task, [], None, now, comments, oldest=True)[2])
+    assert talk.index("  first") < talk.index("  second") and talk[-1].startswith("c adds")
+    assert oldest_first({"WTTR_COMMENTS": "oldest"}) and not oldest_first({})

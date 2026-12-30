@@ -427,6 +427,7 @@ only tickets you move to To do are ever worked on.
 |---|---|
 | `WTTR_DB` | `$XDG_DATA_HOME/wttr/board.db`, else `~/.local/share/wttr/board.db` |
 | `WTTR_AGENTCRON` | `agentcron` on PATH |
+| `WTTR_COMMENTS` | newest first: a ticket's conversation starts with the latest message. Set to `oldest` to read it from the first message down. |
 | `WTTR_CONFIRM` | off: wttr acts without asking. Set to `1` to answer y/N before a delete, a run, a cancel or starting a ticket in the board, and before `wttr init` and `wttr import` write anything. |
 
 agentcron strips `AGENTCRON_*` variables from runs, so wttr uses its own prefix. Before a
