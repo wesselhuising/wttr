@@ -38,3 +38,30 @@ def test_frames_titles_and_hanging_labels() -> None:
 def test_plain_and_kv() -> None:
     assert plain(SECTIONS[0])[2].startswith("Folder    /very")
     assert kv("State", "ok", "ok") == [("State     ", "dim"), ("ok", "ok")]
+
+
+def test_markdown_lines_splits_a_labelled_paragraph_and_hangs_labels() -> None:
+    from wttr.page import markdown_lines
+
+    text = (
+        "Severity: low. Where: a.py line 3. With Content-Length: -1 it reads. Smallest fix: refuse."
+    )
+    rows = ["".join(t for t, _ in line) for line in markdown_lines(text)]
+    assert rows == [
+        "Severity: low.",
+        "",
+        "Where: a.py line 3. With Content-Length: -1 it reads.",
+        "",
+        "Smallest fix: refuse.",
+    ]
+    assert markdown_lines(text)[0][0] == ("Severity: ", "accent")
+
+
+def test_markdown_lines_headings_lists_bold_and_code() -> None:
+    from wttr.page import markdown_lines
+
+    text = "## Plan\n\n\n- **one** thing\n  - nested `x`\n2. second\n```\nmake test\n```\n"
+    lines = markdown_lines(text)
+    rows = ["".join(t for t, _ in line) for line in lines]
+    assert rows == ["Plan", "", "• one thing", "  • nested x", "2. second", "  make test"]
+    assert lines[0] == [("Plan", "title")] and lines[-1][1] == ("make test", "dim")

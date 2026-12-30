@@ -67,9 +67,9 @@ from .editing import apply as apply_proposal
 from .editing import config_dir as agentcron_config_dir
 from .manifest import FILE as MANIFEST
 from .manifest import PLACEHOLDER
-from .page import Line, Section, kv, text_lines
+from .page import Line, Section, kv, markdown_lines, text_lines
 from .paths import config_dir as wttr_config_dir
-from .paths import confirming
+from .paths import confirming, oldest_first
 from .render import parse_time, relative, run_style, short_time, span, took
 from .serve import service_alive
 from .setup import installed_mcp, run_import, write_private
@@ -120,14 +120,15 @@ def describe_cron(expr: str) -> str:
     return ""
 
 
-def conversation(comments: list[Comment]) -> list[Line]:
+def conversation(comments: list[Comment], oldest: bool = False) -> list[Line]:
+    """The messages on a ticket, newest first (oldest: from the first one down)."""
     lines: list[Line] = []
-    for index, c in enumerate(comments):
+    for index, c in enumerate(comments if oldest else reversed(comments)):
         if index:
             lines.append([])
         who = "accent" if c.author == OWNER else "tag"
         lines.append([(_local(c.created_at), "dim"), ("  ", "normal"), (c.author, who)])
-        lines += [[("  ", "normal"), (line, "normal")] for line in c.body.splitlines()]
+        lines += markdown_lines(c.body, "  ") or [[("  (empty)", "dim")]]
     return lines
 
 
@@ -137,6 +138,7 @@ def detail_page(
     job: Job | None,
     now: dt.datetime,
     comments: list[Comment] | None = None,
+    oldest: bool = False,
 ) -> list[Section]:
     ticket = [
         [(task.title, "title")],
@@ -162,20 +164,22 @@ def detail_page(
         ticket.append(kv("Last run", "-", "dim"))
     sections = [
         Section(f"Ticket #{task.id}", ticket),
-        Section("Details", text_lines(task.body) or [[("No details", "dim")]]),
+        Section("Details", markdown_lines(task.body) or [[("No details", "dim")]]),
     ]
-    talk = conversation(comments or [])
+    talk = conversation(comments or [], oldest)
     hint = "c adds a comment · S starts Claude on this ticket"
     if task.agent == "waiting":
         hint = "Claude needs your answer: c to reply, then S to hand it back"
+    style = "warn" if task.agent == "waiting" else "dim"
     sections.append(
         Section(
             f"Conversation · {len(comments or [])}" if comments else "Conversation",
-            [
-                *talk,
-                *([[]] if talk else []),
-                [(hint, "warn" if task.agent == "waiting" else "dim")],
-            ],
+            # The hint sits next to the newest message: on top, or at the end when oldest first.
+            (
+                [*talk, *([[]] if talk else []), [(hint, style)]]
+                if oldest
+                else [[(hint, style)], *([[]] if talk else []), *talk]
+            ),
             on=task.agent == "waiting",
         )
     )
@@ -563,7 +567,7 @@ class Controller:
         board = self.board
         job = board.jobs.get(task.job) if board.jobs and task.job else None
         sightings, comments = self.store.sightings(task.id), self.store.comments(task.id)
-        return detail_page(task, sightings, job, self._now(), comments)
+        return detail_page(task, sightings, job, self._now(), comments, oldest_first())
 
     def _refresh_detail(self, task: Task) -> None:
         self.board.update_detail(task.id, self._detail(task))

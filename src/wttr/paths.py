@@ -53,6 +53,12 @@ def move_legacy(env: Mapping[str, str] | None = None) -> list[str]:
     return moved
 
 
+def oldest_first(env: Mapping[str, str] | None = None) -> bool:
+    """WTTR_COMMENTS=oldest: a ticket's conversation from the first message down."""
+    env = os.environ if env is None else env
+    return env.get("WTTR_COMMENTS", "").strip().lower() in ("oldest", "oldest-first")
+
+
 def confirming(env: Mapping[str, str] | None = None) -> bool:
     """WTTR_CONFIRM=1: ask y/N before acting (delete, run, cancel, start, write jobs)."""
     env = os.environ if env is None else env
