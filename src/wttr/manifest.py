@@ -195,6 +195,32 @@ the owner must decide in the body; the runner hands such tickets back with --ask
 NO_TODO = ["Bash(wttr add * --todo*)", "Bash(wttr add --todo*)"]
 
 
+# rules: only the allow rules run (acceptEdits). auto: Claude Code's auto mode, where a
+# classifier reviews every action the rules do not settle; the block rules still apply.
+PERMISSIONS = ("rules", "auto")
+AUTO_COMMANDS = """\
+How to run commands (an automatic check reviews each action and refuses risky ones):
+- Work inside the current directory; keep output files here, never in /tmp.
+- Skills are edited in skills/<name>/ when that folder exists; .claude/ is never writable.
+- When an action is refused, do not try another way to get it done: file a task that names
+  the exact action and why it is needed.
+"""
+
+
+def _permissions(value: Any, where: str, default: str) -> str:
+    mode = _text(value, where, default)
+    if mode not in PERMISSIONS:
+        raise ManifestError(f"{where}: one of {', '.join(PERMISSIONS)}")
+    return mode
+
+
+def _auto_prompt(prompt: str) -> str:
+    """The prompt for auto mode: the command rules written for allow lists are swapped out."""
+    start = prompt.index("How to run commands (")
+    end = prompt.index("\n\n", start) + 1
+    return prompt[:start] + AUTO_COMMANDS + prompt[end:]
+
+
 def _tickets(value: Any, where: str, default: str) -> str:
     mode = _text(value, where, default)
     if mode not in TICKETS:
@@ -327,7 +353,7 @@ def _opencode_permission(allow: list[str], block: list[str]) -> dict[str, Any]:
 
 
 def _build(
-    agent: str, allow: list[str], block: list[str], mcp: str, repo: str
+    agent: str, allow: list[str], block: list[str], mcp: str, repo: str, mode: str = "rules"
 ) -> tuple[str, list[str], list[str]]:
     """(agentcron runner, args, command) for a job run by this agent CLI.
 
@@ -349,11 +375,11 @@ def _build(
         config["permission"] = _opencode_permission(allow, block)  # type: ignore[assignment]
         setting = "OPENCODE_CONFIG_CONTENT=" + json.dumps(config, separators=(",", ":"))
         return "command", [], ["env", setting, "opencode", "run", "--format", "json"]
-    return "claude", _args(allow, block, mcp), []
+    return "claude", _args(allow, block, mcp, mode), []
 
 
-def _args(allow: list[str], block: list[str], mcp: str = "") -> list[str]:
-    args = [*LIVE, "--permission-mode", "acceptEdits"]
+def _args(allow: list[str], block: list[str], mcp: str = "", mode: str = "rules") -> list[str]:
+    args = [*LIVE, "--permission-mode", "auto" if mode == "auto" else "acceptEdits"]
     if mcp:
         # Passed explicitly: a fresh worktree lacks the owner's per-checkout approval.
         args += ["--mcp-config", mcp]
@@ -421,6 +447,7 @@ def specs(
     shared = [*_rules(data.get("allow"), "allow", where), *servers]
     default_agent = _agent(data.get("agent"), "agent", "claude")
     default_tickets = _tickets(data.get("tickets"), "tickets", "inbox")
+    default_mode = _permissions(data.get("permissions"), "permissions", "rules")
     denied = _denials(data.get("deny"), "deny", where)
     schedules = data.get("schedules") or {}
     if not isinstance(schedules, dict):
@@ -477,7 +504,10 @@ def specs(
         if tickets == "inbox":
             block = block + NO_TODO  # only the owner moves this project's tickets to To do
         agent = _agent(raw.get("agent"), f"{here}.agent", default_agent)
-        run, args, command = _build(agent, allow, block, mcp.config, where)
+        mode = _permissions(raw.get("permissions"), f"{here}.permissions", default_mode)
+        if mode == "auto" and agent == "claude":
+            prompt = _auto_prompt(prompt)
+        run, args, command = _build(agent, allow, block, mcp.config, where, mode)
         jobs.append(JobSpec(name, cron, prompt, args, timeout, catchup, zone, run, command))
     name = worker_job(project)
     off.append(f"{project}-cards")  # the runner's old name: left over once this one exists
@@ -508,7 +538,10 @@ def specs(
         # February 31st: never fires; every run is a ticket the owner started (never paused:
         # agentcron's service skips queued runs of paused jobs).
         agent = _agent(runner.get("agent"), "runner.agent", default_agent)
-        run, args, command = _build(agent, allow, block, mcp.config, where)
+        mode = _permissions(runner.get("permissions"), "runner.permissions", default_mode)
+        if mode == "auto" and agent == "claude":
+            prompt = _auto_prompt(prompt)
+        run, args, command = _build(agent, allow, block, mcp.config, where, mode)
         jobs.append(JobSpec(name, NEVER, prompt, args, timeout, "none", "", run, command))
     for job in jobs:
         if not JOB_NAME.fullmatch(job.name):

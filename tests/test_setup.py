@@ -385,3 +385,29 @@ def test_schedules_are_told_the_exact_checks(tmp_path: Path) -> None:
     prompt = specs(data, tmp_path)[1][0].prompt
     assert "each run exactly like this:\n    cd web && npm run test\n    make lint" in prompt
     assert "run it with python3" not in prompt
+
+
+def test_auto_permissions_use_claude_auto_mode(tmp_path: Path) -> None:
+    data = {
+        "project": "shop",
+        "permissions": "auto",
+        "schedules": {
+            "a": {"cron": "0 9 * * *"},
+            "b": {"cron": "0 9 * * *", "permissions": "rules"},
+        },
+        "runner": {"checks": ["make test"]},
+    }
+    a, b, runner = specs(data, tmp_path)[1]
+    for job in (a, runner):
+        assert job.args[job.args.index("--permission-mode") + 1] == "auto"
+        assert "Bash(git push --force*)" in job.args  # block rules still apply
+        assert "an automatic check reviews each action" in job.prompt
+        assert "One simple command per call" not in job.prompt
+        assert "Rules:" in job.prompt
+    assert b.args[b.args.index("--permission-mode") + 1] == "acceptEdits"
+    assert "One simple command per call" in b.prompt
+
+
+def test_permissions_must_be_rules_or_auto(tmp_path: Path) -> None:
+    with pytest.raises(ManifestError, match="permissions: one of rules, auto"):
+        specs({"project": "shop", "permissions": "bypassPermissions", "schedules": {}}, tmp_path)
