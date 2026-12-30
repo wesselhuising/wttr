@@ -16,6 +16,26 @@
       "allow": [
         "Bash(python3 .claude/skills/github-issues/sync.py)"
       ]
+    },
+    "security": {
+      "skill": "security-audit",
+      "cron": "47 8 * * *",
+      "enabled": true,
+      "timeout": "60m",
+      "tickets": "decide",
+      "allow": [
+        "Read(~/.claude/skills/security-audit/**)",
+        "Bash(uv export --frozen --no-emit-project --quiet -o audit-requirements.txt)",
+        "Bash(uvx pip-audit -r audit-requirements.txt --disable-pip)",
+        "Bash(uvx zizmor .github/workflows)",
+        "Bash(uv run pytest *)",
+        "Bash(uv run ruff check .)",
+        "WebSearch",
+        "WebFetch(domain:osv.dev)",
+        "WebFetch(domain:nvd.nist.gov)",
+        "WebFetch(domain:github.com)"
+      ],
+      "notes": "Daily security check of wttr. Use the security-audit skill in guidance mode, not its full audit workflow: no sub-agents, no report files, no questions (nobody is there to answer). Its evidence bar applies: report only problems with a reachable path in this code, and say what is unproven.\n\nFirst run wttr list --json and read the open tickets, so you do not file the same problem under a new title.\n\n1. Known vulnerabilities (CVEs). Run: uv export --frozen --no-emit-project --quiet -o audit-requirements.txt then: uvx pip-audit -r audit-requirements.txt --disable-pip . wttr has no runtime dependencies, so these are development tools: judge the real impact. On Mondays also search the web for new advisories for what wttr relies on: the Python standard library modules it uses (http.server, sqlite3, urllib, curses), uv, and the GitHub Actions in .github/workflows.\n2. Release pipeline. Run: uvx zizmor .github/workflows and check what it finds. It exits with an error code when it has findings; that is not a failure.\n3. New code. Review the commits of the last two days (git log --since=2.days -p) for security problems, including secrets committed by mistake. Never print a secret: name the file and line.\n4. Pentest one area a day, by weekday: read it as an attacker would and try to break its controls.\n   Monday: api.py and serve.py (token check, Host and Origin headers, DNS rebinding, request size, what a token holder can start).\n   Tuesday: hub.py and hub_page/ (machine and app tokens, one machine reading or overwriting another's board, CORS, script injection, content security policy).\n   Wednesday: remote.py and hubsync.py (SSH arguments, tunnels, token handling, redirects, TLS).\n   Thursday: manifest.py, setup.py, worker.py and editing.py (ways around the permission rules and blocks, paths, symlinks).\n   Friday: sanitize.py, render.py, transcript.py and ui.py (terminal escape injection from tickets and logs).\n   Saturday: storage.py, paths.py, agentcron.py and cli.py (SQL, file permissions, subprocess arguments).\n   Sunday: ask.py, chat.py and .claude/skills (prompt injection from tickets, GitHub issues and logs into agents that can act).\n   To prove a problem, write a small test in tests/test_security_probe.py, modelled on the existing tests, and run: uv run pytest tests/test_security_probe.py . The owner has approved running this repository's own tests here for that. Use only temporary databases and servers the test itself starts on 127.0.0.1, with made-up tokens. Never touch the owner's real board, the running wttr serve (port 7341), a real hub, or any other host, and never try to exhaust resources.\n\nDo not change the code, commit, push or open a pull request. File one ticket per confirmed problem with wttr add: title 'Security: <the problem>', body with severity, file and line, how it can be abused, how you proved it, and the smallest fix with a test. Always the same title for the same problem.\n\nWhere tickets go (this replaces the general rule about --todo in this prompt): severity decides. A confirmed problem of critical or high severity goes straight to To do: add --todo to wttr add. The owner has approved that, also when the fix touches login, tokens or permission code. Medium and low severity, unproven problems, minor hardening and scans that could not run go to the Inbox: leave --todo off. A severe problem whose fix needs the owner's own hands (such as replacing a leaked secret) also goes to the Inbox, with 'OWNER ACTION' at the start of the body. Judge severity by the real impact in wttr's default setup, say in the body why it has that severity, and never raise it to get a ticket started.\n\nGroup minor hardening ideas in one ticket called 'Security: minor hardening'. If a scan could not run, file that as a ticket too; never report a scan that did not run as clean.\n\nFinish with a short summary: what you checked, what you filed, and what you could not check."
     }
   },
   "runner": {
