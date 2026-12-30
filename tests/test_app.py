@@ -21,15 +21,7 @@ from wttr.app import (
 from wttr.board import Mode
 from wttr.storage import Store
 
-from helpers import NOW, FakeClient, InlineExecutor, PendingExecutor
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.t = 1000.0
-
-    def __call__(self) -> float:
-        return self.t
+from helpers import NOW, Clock, FakeClient, InlineExecutor, PendingExecutor
 
 
 @pytest.fixture
@@ -501,24 +493,3 @@ def test_queued_cards_keep_the_runner_going(store: Store) -> None:
     c.request_jobs(force=True)
     c.poll()
     assert client.calls.count("run shop-cards") == 1  # never loop on a failing runner
-
-
-def test_a_gets_a_chat_ready_and_coming_back_reloads(store: Store, monkeypatch: Any) -> None:
-    monkeypatch.setattr(
-        "wttr.chat.shutil.which", lambda n: "/bin/claude" if n == "claude" else None
-    )
-    c = make(store)
-    c.handle("a")
-    assert c.chat is not None and c.chat.harness == "claude"
-    assert "older" in c.chat.argv[c.chat.argv.index("--append-system-prompt") + 1]
-    store.add("filed during the chat", project="shop")
-    c.chat_done()
-    assert c.chat is None and c.board.message == "Back from the chat"
-    assert "filed during the chat" in [t.title for t in c.board.tasks]
-
-
-def test_a_without_an_agent_cli(store: Store, monkeypatch: Any) -> None:
-    monkeypatch.setattr("wttr.chat.shutil.which", lambda n: None)
-    c = make(store)
-    c.handle("a")
-    assert c.chat is None and "No agent CLI found" in c.board.message

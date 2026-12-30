@@ -76,6 +76,20 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE INDEX comments_by_task ON comments (task_id, created_at)",
     ),
+    (
+        # Questions to wttr itself (a in the board), answered by the wttr-ask job.
+        """CREATE TABLE questions (
+            id INTEGER PRIMARY KEY,
+            question TEXT NOT NULL,
+            answer TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT 'queued'
+                CHECK (state IN ('queued', 'answering', 'answered', 'failed')),
+            run_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            answered_at TEXT NOT NULL DEFAULT ''
+        )""",
+        "CREATE INDEX questions_by_state ON questions (state, id)",
+    ),
 )
 AGENT_STATES = ("", "queued", "working", "waiting")
 AGENT_LABELS = {"queued": "queued", "working": "working", "waiting": "needs you"}
@@ -116,6 +130,25 @@ class Sighting:
     job: str
     run_id: str
     seen_at: str
+
+
+@dataclass(frozen=True)
+class Question:
+    id: int
+    question: str
+    answer: str
+    state: str
+    run_id: str
+    created_at: str
+    answered_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Question:
+        return cls(*(row[name] for name in cls.__dataclass_fields__))
+
+
+MAX_QUESTION = 4000
+MAX_ANSWER = 100_000
 
 
 @dataclass(frozen=True)
@@ -341,6 +374,63 @@ class Store:
                 raise StoreError(f"#{task_id} is already being worked on")
             self._set(task_id, "todo", "queued", self._clock())
             return self._require(task_id)
+
+    # -- questions to wttr ------------------------------------------------------------------
+
+    def ask(self, question: str) -> Question:
+        text = question.strip()
+        if not text:
+            raise StoreError("the question is empty")
+        with self._tx():
+            cur = self._db.execute(
+                "INSERT INTO questions (question, created_at) VALUES (?, ?)",
+                (text[:MAX_QUESTION], self._clock()),
+            )
+            return self._question(int(cur.lastrowid or 0))
+
+    def _question(self, question_id: int) -> Question:
+        row = self._db.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
+        if row is None:
+            raise StoreError(f"no question {question_id}")
+        return Question.from_row(row)
+
+    def questions(self, limit: int = 20) -> list[Question]:
+        """The latest questions, oldest first."""
+        rows = self._db.execute(
+            "SELECT * FROM questions ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [Question.from_row(r) for r in reversed(rows)]
+
+    def claim_question(self, run_id: str) -> Question | None:
+        """The oldest queued question, now being answered by this run."""
+        with self._tx():
+            row = self._db.execute(
+                "SELECT id FROM questions WHERE state = 'queued' ORDER BY id LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            self._db.execute(
+                "UPDATE questions SET state = 'answering', run_id = ? WHERE id = ?",
+                (run_id, row["id"]),
+            )
+            return self._question(int(row["id"]))
+
+    def answer_question(self, question_id: int, answer: str, *, failed: bool = False) -> Question:
+        with self._tx():
+            self._question(question_id)
+            self._db.execute(
+                "UPDATE questions SET answer = ?, state = ?, answered_at = ? WHERE id = ?",
+                (answer[:MAX_ANSWER], "failed" if failed else "answered", self._clock(),
+                 question_id),
+            )  # fmt: skip
+            return self._question(question_id)
+
+    def open_questions(self) -> int:
+        """Questions queued or being answered."""
+        row = self._db.execute(
+            "SELECT COUNT(*) FROM questions WHERE state IN ('queued', 'answering')"
+        )
+        return int(row.fetchone()[0])
 
     def queued_projects(self) -> set[str]:
         """Projects with cards waiting for their card runner."""

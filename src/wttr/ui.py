@@ -7,11 +7,8 @@ import curses
 import datetime as dt
 import locale
 import os
-import signal
-import subprocess
 
 from .app import Controller
-from .chat import Session
 from .page import Row
 from .render import render
 from .sanitize import text_width
@@ -157,27 +154,6 @@ def _loop(screen: curses.window, controller: Controller) -> None:
         name = key_name(raw)
         if name is not None:
             controller.handle(name)
-        if controller.chat is not None:
-            _hand_over(screen, controller, controller.chat)
-
-
-def _hand_over(screen: curses.window, controller: Controller, chat: Session) -> None:
-    """Give the terminal to the chat session, then take it back and redraw."""
-    curses.def_prog_mode()
-    curses.endwin()
-    # ctrl-c belongs to the session: a Python handler (unlike SIG_IGN) is not inherited.
-    previous = signal.signal(signal.SIGINT, lambda *_: None)
-    error = ""
-    try:
-        subprocess.run(chat.argv, cwd=chat.cwd, check=False)
-    except OSError as exc:
-        error = f"Could not start {chat.harness}: {exc}"
-    finally:
-        signal.signal(signal.SIGINT, previous)
-        curses.reset_prog_mode()
-        screen.clear()
-        screen.refresh()
-    controller.chat_done(error)
 
 
 def run(controller: Controller) -> None:

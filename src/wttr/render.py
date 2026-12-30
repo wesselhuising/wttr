@@ -15,7 +15,7 @@ from .board import COLUMNS, WORKER_SUFFIX, Board, Mode, is_runner
 from .page import Row, Segment
 from .page import box as _box
 from .page import row as _row
-from .sanitize import clean_line, pad, text_width
+from .sanitize import clean_line, pad, text_width, wrap
 from .storage import AGENT_LABELS, STATUS_LABELS, STATUSES, Task
 
 MIN_COLUMN = 11
@@ -61,6 +61,10 @@ CARD_PAGER_HINTS = (
     ("o", "run log"),
     ("q", "back"),
 )
+ASK_HINTS = (("⏎", "ask"), ("esc", "close"), ("↑", "conversation"))
+CONVERSATION_HINTS = (
+    ("a", "ask"), ("y", "import changes"), ("o", "run log"), ("j/k", "scroll"), ("q", "back"),
+)  # fmt: skip
 PROPOSAL_HINTS = (("y", "apply / create"), ("n", "discard"), ("j/k", "scroll"))
 PAGER_HINTS = (
     ("j/k", "scroll"),
@@ -502,8 +506,12 @@ def _footer(board: Board) -> Row:
         return _row(width, (f" {board.confirm.question} ", "warn"), ("y", "key"), ("/N", "dim"))
     if board.message:
         return _row(width, (f" {board.message}", "warn"))
+    if board.mode is Mode.ASK:
+        return _hints(width, ASK_HINTS)
     if board.mode is Mode.PAGER:
         pager = board.pager
+        if pager is not None and pager.ask:
+            return _hints(width, CONVERSATION_HINTS)
         if pager is not None and pager.task_id:
             return _hints(width, CARD_PAGER_HINTS)
         if pager is not None and pager.proposal:
@@ -558,5 +566,38 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
         rows += _board_rows(board, middle - len(schedules), now)
     while len(rows) < height - 1:
         rows.append(_row(width))
+    if board.mode is Mode.ASK:
+        _overlay(rows, _ask_box(board), width)
     rows.append(_footer(board))
     return rows[:height]
+
+
+ASK_LINES = 4  # rows of typed text the question box shows
+
+
+def _ask_box(board: Board) -> list[Row]:
+    """The question box: a framed modal with the text being typed."""
+    inner = max(10, min(90, board.width - 8) - 4)
+    typed = wrap(board.input + "▏", inner) if board.input else ["▏"]
+    shown = typed[-ASK_LINES:]
+    body: list[Row] = [[(" ", "normal")]]
+    body += [[(" ", "normal"), (line, "normal")] for line in shown]
+    body += [[(" ", "normal")]] * (ASK_LINES - len(shown))
+    hint = "About the projects, schedules or cards, or what to change." if not board.input else ""
+    body += [[(" ", "normal"), (hint, "dim")]]
+    framed = _box(inner + 4, "Ask wttr", body, on=True)
+    margin: Row = [(" " * (inner + 4), "normal")]
+    return [margin, *framed, margin]
+
+
+def _overlay(rows: list[Row], modal: list[Row], width: int) -> None:
+    """Put the modal in the middle of the screen, the board above and below it."""
+    left = max(0, (width - _width(modal[0])) // 2)
+    top = max(1, (len(rows) - len(modal)) // 2)
+    for index, line in enumerate(modal):
+        if top + index < len(rows):
+            rows[top + index] = _row(width, (" " * left, "normal"), *line)
+
+
+def _width(row: Row) -> int:
+    return sum(text_width(text) for text, _ in row)

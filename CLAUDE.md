@@ -28,7 +28,8 @@ All four checks must pass before a commit. Small commits; never push or add a re
 | `editing.py` | change a schedule by asking Claude: copies, diff, apply on y | no |
 | `manifest.py` | wttr.json → job specs with the standard parts; plan vs job files | no |
 | `setup.py` | `init` (scan, agent CLI session) and `import` (show, ask, write) | no |
-| `chat.py` | `a` / `wttr chat`: board snapshot + guide → interactive agent CLI command | no |
+| `chat.py` | board snapshot for agents; `wttr chat`: interactive agent CLI session | no |
+| `ask.py` | `a`: questions answered by wttr's own never-firing job, wttr-ask | no |
 | `worker.py` | draft or repair a project's card runner from its jobs | no |
 | `transcript.py` | stream-json run logs → readable sections | no |
 | `render.py` | Board → rows of (text, style) segments | no |
