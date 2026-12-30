@@ -85,6 +85,11 @@ BLOCKED = [
     "Bash(sudo *)", "Bash(rm -rf /*)", "Bash(rm -rf ~*)", "Bash(agentcron *)",
     "Edit(~/.config/**)", "Write(~/.config/**)", "Edit(~/.claude/**)", "Write(~/.claude/**)",
 ]  # fmt: skip
+# Every run may read the board: to avoid filing a ticket twice, to see what the owner said.
+BOARD = [
+    "Bash(wttr list)", "Bash(wttr list *)", "Bash(wttr show *)", "Bash(wttr --help)",
+    "Bash(wttr * --help)",
+]  # fmt: skip
 NO_MAIN = ["Bash(git push origin HEAD:main*)", "Bash(git push origin main*)"]
 # Rules that run whatever follows: a shell, eval, env, source, nohup and the like.
 ANY_COMMAND = re.compile(
@@ -448,7 +453,7 @@ def specs(
             tickets=TICKET_RULES[tickets],
         )
         allow = [
-            "Bash(wttr add *)", f"Skill({skill})", *setup_rules, *LOOK, *shared,
+            "Bash(wttr add *)", f"Skill({skill})", *BOARD, *setup_rules, *LOOK, *shared,
             *_rules(raw.get("allow"), f"{here}.allow", where),
         ]  # fmt: skip
         catchup = _text(raw.get("catchup"), f"{here}.catchup", "one")
@@ -487,7 +492,7 @@ def specs(
             no_main="" if ship == "push" else " Never push straight to main: always a PR.",
         )
         allow = [
-            "Bash(wttr next)", "Bash(wttr next *)",
+            "Bash(wttr next)", "Bash(wttr next *)", *BOARD,
             "Bash(wttr comment *)", "Bash(wttr add *)",
             *setup_rules, *LOOK, *WORK, *shared,
             *_rules(runner.get("allow"), "runner.allow", where),

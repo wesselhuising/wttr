@@ -368,3 +368,9 @@ def test_tickets_setting_steers_where_runs_file(tmp_path: Path) -> None:
     )  # inbox is the default
     with pytest.raises(ManifestError, match="one of inbox, decide, todo"):
         specs({**data, "tickets": "yolo"}, tmp_path)
+
+
+def test_every_run_may_read_the_board(tmp_path: Path) -> None:
+    data = {"project": "shop", "schedules": {"a": {"cron": "0 9 * * *"}}}
+    for job in specs(data, tmp_path)[1]:
+        assert {"Bash(wttr list)", "Bash(wttr show *)", "Bash(wttr --help)"} <= set(job.args)
