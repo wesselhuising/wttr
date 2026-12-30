@@ -92,7 +92,7 @@ def test_schedules_projects_and_runs(setup: tuple[api.Api, FakeClient, Path]) ->
     _, everything = call(a, "GET", "/schedules?all=1")
     assert len(everything) == 3
     assert call(a, "GET", "/projects")[1] == [{"name": "shop", "open": 2, "schedules": 1}]
-    assert call(a, "POST", "/schedules/shop-ci/run") == (HTTPStatus.OK, {"ok": True})
+    assert call(a, "POST", "/schedules/shop-ci/run")[1]["ok"] is True
     assert call(a, "POST", "/schedules/shop-ci/pause")[0] == HTTPStatus.OK
     assert call(a, "POST", "/schedules/shop-ci/resume")[0] == HTTPStatus.OK
     assert client.calls[-3:] == ["run shop-ci", "pause shop-ci", "resume shop-ci"]

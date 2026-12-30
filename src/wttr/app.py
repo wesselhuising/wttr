@@ -438,9 +438,14 @@ class Controller:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def reload(self, select_id: int | None = None) -> None:
-        self.board.set_tasks(self.store.tasks(), select_id)
-        self.board.comment_counts = self.store.comment_counts()
         self._reloaded = self._clock()
+        try:
+            tasks, counts = self.store.tasks(), self.store.comment_counts()
+        except StoreError as exc:  # a remote board that lost its server: keep what it shows
+            self.board.message = f"Tickets unavailable: {exc}"
+            return
+        self.board.set_tasks(tasks, select_id)
+        self.board.comment_counts = counts
 
     def request_jobs(self, force: bool = False) -> None:
         """Ask agentcron for the schedules; force asks again even if a request is out."""

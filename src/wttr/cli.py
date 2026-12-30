@@ -44,6 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
         "Run without a command to open the board.",
     )
     parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
+    parser.add_argument(
+        "--remote",
+        metavar="HOST",
+        help="open the board of another machine through its wttr serve: an SSH host "
+        "(wttr tunnels to it), or a URL with WTTR_TOKEN set",
+    )
     sub = parser.add_subparsers(dest="command", metavar="command")
 
     init = sub.add_parser(
@@ -450,6 +456,38 @@ def open_board() -> int:
     return 0
 
 
+def open_remote(target: str) -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(f"{PROG}: the board needs a terminal; see '{PROG} --help'", file=sys.stderr)
+        return 2
+    from typing import cast
+
+    from .agentcron import Client
+    from .app import Controller
+    from .remote import RemoteClient, RemoteError, RemoteStore, connect, local_only
+    from .ui import run
+
+    try:
+        conn = connect(target)
+    except RemoteError as exc:
+        print(f"{PROG}: {clean_line(str(exc))}", file=sys.stderr)
+        return 1
+    try:
+        controller = Controller(
+            cast(Store, RemoteStore(conn.http)),
+            cast(Client, RemoteClient(conn.http)),
+            service=lambda: True,  # the server's wttr serve starts runners and keeps answers
+            editor=local_only,
+            drafter=local_only,
+            repairer=local_only,
+        )
+        controller.board.message = f"Connected to {conn.label}"
+        run(controller)
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     from .agentcron import Client
     from .setup import repo_root, run_import, run_init
@@ -483,6 +521,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         for moved in move_legacy():
             print(f"{PROG}: moved {moved}", file=sys.stderr)
     try:
+        if args.remote is not None:
+            if args.command is not None:
+                print(
+                    f"{PROG}: --remote opens the board; run commands on the server", file=sys.stderr
+                )
+                return 2
+            return open_remote(args.remote)
         if args.command is None:
             return open_board()
         if args.command in ("init", "import"):

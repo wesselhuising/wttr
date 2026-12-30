@@ -231,6 +231,26 @@ It listens on 127.0.0.1 only. To use it from another machine, tunnel to it
 whoever has the token can start runs that spend your agent plan and push code. `WTTR_PORT`
 changes the port, `WTTR_API=0` turns the API off.
 
+## The board of another machine: wttr --remote
+
+Run wttr, agentcron and the repositories on an always-on machine with `wttr service
+install`, and open its board from any other computer:
+
+```sh
+wttr --remote homeserver               # an SSH host, as in ~/.ssh/config
+WTTR_TOKEN=… wttr --remote http://127.0.0.1:7341   # or a URL you tunnel yourself
+```
+
+With an SSH host, wttr reads the API token over SSH and opens a tunnel (`ssh -L`) to the
+server's API, so nothing listens on the network and the token never crosses it in the
+clear. The server needs SSH access (on macOS: System Settings → General → Sharing → Remote
+Login) and `wttr serve` running; `WTTR_REMOTE_PORT` if its API is not on 7341.
+
+The board works as usual: tickets, comments, starting tickets, schedules, runs and live
+logs, asking wttr. The server's `wttr serve` starts runners and keeps answers. Changing a
+schedule with `e` and setting up runners start an agent CLI, so they run on the server:
+over `--remote` the board says so.
+
 ## Agents
 
 | | Setup session (`init`) | Scheduled jobs | Permission rules | Live view |
