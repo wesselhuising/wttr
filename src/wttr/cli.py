@@ -89,6 +89,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     imp.add_argument("path", nargs="?", default="", help="a folder in the repo (default: here)")
     imp.add_argument("--check", action="store_true", help="check and show the plan; write nothing")
+    imp.add_argument(
+        "--main",
+        action="store_true",
+        help="import wttr.json as it is on origin's main branch, not the working copy",
+    )
+    auto = sub.add_parser(
+        "auto-import",
+        help="what wttr serve imports by itself when wttr.json changes on main",
+        description="Per project: off, harmless (the default: schedules, timeouts and "
+        "notes; rule changes wait for you) or everything. Kept on this machine, never in the "
+        "repository. Without arguments: show every project's setting.",
+    )
+    auto.add_argument("project", nargs="?")
+    auto.add_argument("mode", nargs="?", choices=["off", "harmless", "everything"])
     add = sub.add_parser(
         "add",
         help="file a task in Inbox (or count a repeat)",
@@ -425,14 +439,34 @@ def cmd_serve(args: argparse.Namespace, store: Store) -> int:
             print(f"{PROG}: no API, port {at}: {exc}", file=sys.stderr, flush=True)
     import threading
 
+    from .autoimport import AutoImport
     from .hubsync import Sync
 
     sync = Sync(db_path(), client, sys.stdout)
     threading.Thread(target=sync.run, name="wttr-hub-sync", daemon=True).start()
+    imports = AutoImport(db_path(), client, sys.stdout)
+    threading.Thread(target=imports.run, name="wttr-auto-import", daemon=True).start()
     try:
         Service(store, client, beat=heartbeat_path()).run()
     except KeyboardInterrupt:
         print("stopped")
+    return 0
+
+
+def cmd_auto_import(args: argparse.Namespace) -> int:
+    from . import autoimport
+    from .agentcron import Client
+    from .chat import project_dirs
+
+    if args.project and args.mode:
+        autoimport.set_mode(args.project, args.mode)
+        print(f"{args.project}: {args.mode}")
+        return 0
+    projects = sorted(project_dirs(Client().list_jobs()))
+    settings = autoimport.modes()
+    for name in sorted(set(projects) | set(settings)):
+        if args.project in (None, name):
+            print(f"{name:24} {settings.get(name, autoimport.DEFAULT)}")
     return 0
 
 
@@ -587,7 +621,23 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return 1
     ask = input if confirming() else _yes
     if args.command == "import":
-        return run_import(repo, check=args.check, client=Client(), ask=ask, out=sys.stdout)
+        manifest = None
+        if args.main:
+            from .autoimport import main_manifest
+            from .manifest import ManifestError
+
+            try:
+                manifest, commit = main_manifest(repo)
+            except ManifestError as exc:
+                print(f"{PROG}: {clean_line(str(exc))}", file=sys.stderr)
+                return 1
+            if manifest is None:
+                print(f"{PROG}: origin's main branch has no wttr.json", file=sys.stderr)
+                return 1
+            print(f"Importing wttr.json from main ({commit})")
+        return run_import(
+            repo, check=args.check, client=Client(), ask=ask, out=sys.stdout, manifest=manifest
+        )
     return run_init(
         repo,
         harness=args.harness or "",
@@ -625,6 +675,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_service(args)
         if args.command == "hub":
             return cmd_hub(args)
+        if args.command == "auto-import":
+            return cmd_auto_import(args)
         with Store(db_path()) as store:
             if store.backup_path is not None:
                 print(

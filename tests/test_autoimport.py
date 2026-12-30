@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from wttr import autoimport
+from wttr.agentcron import ActionResult, Client, Job, JobDetail, JobsResult
+from wttr.editing import FileChange
+from wttr.setup import run_import
+from wttr.storage import Store
+
+from helpers import FakeClient
+
+
+class Drafts(FakeClient):
+    """agentcron's draft: the settings as job-file lines, as the real one writes them."""
+
+    def __init__(self, repo: Path) -> None:
+        super().__init__(JobsResult(()))
+        self.repo = repo
+        self.paused: dict[str, bool] = {}
+
+    def draft_job(self, name: str, **s: Any) -> tuple[str, str]:
+        lines = [
+            f'schedule = "{s["schedule"]}"',
+            f'timezone = "{s.get("timezone", "")}"',
+            f'runner = "{s.get("runner", "claude")}"',
+            f"prompt = {json.dumps(s['prompt'])}",
+            f'repo = "{s["repo"]}"',
+            f"args = {json.dumps(list(s['args']))}",
+            f'timeout = "{s["timeout"]}"',
+        ]
+        return "\n".join(lines) + "\n", ""
+
+    def show(self, name: str) -> JobDetail:
+        return JobDetail(name)
+
+    def set_paused(self, name: str, paused: bool) -> ActionResult:
+        self.paused[name] = paused
+        return ActionResult("ok")
+
+    def jobs_now(self, cfg: Path, **state: str) -> None:
+        jobs = []
+        for path in sorted((cfg / "agentcron" / "jobs").glob("*.toml")):
+            jobs.append(Job(path.stem, repo=str(self.repo), last_state=state.get(path.stem, ""),
+                            paused=self.paused.get(path.stem, False)))  # fmt: skip
+        self.jobs = JobsResult(tuple(jobs))
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+MANIFEST: dict[str, Any] = {
+    "version": 1,
+    "project": "shop",
+    "schedules": {"a": {"cron": "0 9 * * *", "allow": ["Bash(make lint)"]}},
+    "runner": {"enabled": False},
+}
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> tuple[Path, Path, dict[str, str], Drafts]:
+    origin, repo = tmp_path / "origin.git", tmp_path / "shop"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "Tester")
+    commit(repo, MANIFEST, "first")
+    git(repo, "remote", "set-head", "origin", "main")
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg"), "XDG_DATA_HOME": str(tmp_path / "data")}
+    client = Drafts(repo)
+    run_import(repo, check=False, client=cast(Client, client), env=env, ask=lambda _: "y",
+               out=io.StringIO(), home=tmp_path)  # fmt: skip
+    client.jobs_now(tmp_path / "cfg")
+    return tmp_path, repo, env, client
+
+
+def commit(repo: Path, data: dict[str, Any], message: str) -> None:
+    (repo / "wttr.json").write_text(json.dumps(data, indent=2))
+    git(repo, "add", "wttr.json")
+    git(repo, "commit", "-q", "-m", message)
+    git(repo, "push", "-q", "origin", "HEAD:main")
+
+
+def auto(
+    world: tuple[Path, Path, dict[str, str], Drafts],
+) -> tuple[autoimport.AutoImport, io.StringIO]:
+    tmp, _, env, client = world
+    out = io.StringIO()
+    a = autoimport.AutoImport(tmp / "board.db", cast(Client, client), out, env=env, home=tmp)
+    return a, out
+
+
+def job_file(world: tuple[Path, Path, dict[str, str], Drafts], name: str = "shop-a") -> str:
+    return (world[0] / "cfg" / "agentcron" / "jobs" / f"{name}.toml").read_text()
+
+
+def tickets(world: tuple[Path, Path, dict[str, str], Drafts]) -> list[Any]:
+    with Store(world[0] / "board.db") as s:
+        return s.tasks()
+
+
+def test_a_new_cron_time_on_main_is_imported(world: Any) -> None:
+    _, repo, _, _ = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["cron"] = "0 10 * * *"
+    data["schedules"]["a"]["notes"] = "Look at the footer too."
+    commit(repo, data, "later")
+    a, out = auto(world)
+    a.round()
+    assert 'schedule = "0 10 * * *"' in job_file(world) and "footer" in job_file(world)
+    assert "imported shop" in out.getvalue() and "0 9 * * *" in out.getvalue()
+    assert tickets(world) == []
+
+
+def test_the_working_copy_does_not_count(world: Any) -> None:
+    _, repo, _, _ = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["cron"] = "0 11 * * *"
+    (repo / "wttr.json").write_text(json.dumps(data))  # not committed
+    auto(world)[0].round()
+    assert 'schedule = "0 9 * * *"' in job_file(world)
+
+
+def test_a_new_rule_waits_for_the_owner(world: Any) -> None:
+    _, repo, env, client = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["allow"].append("Bash(rm *)")
+    data["schedules"]["a"]["cron"] = "0 10 * * *"  # same job: the whole change waits
+    commit(repo, data, "more rights")
+    a, _ = auto(world)
+    a.round()
+    a.round()  # filed once, not every round
+    assert 'schedule = "0 9 * * *"' in job_file(world)
+    [ticket] = tickets(world)
+    assert ticket.title == autoimport.HELD_TITLE and ticket.seen == 1
+    assert "Bash(rm *)" in ticket.body and "wttr import --main" in ticket.body
+    assert "by Tester: more rights" in ticket.body
+    # The owner looks and imports exactly main's file.
+    manifest, _ = autoimport.main_manifest(repo, fetch=False)
+    run_import(repo, check=False, client=cast(Client, client), env=env, ask=lambda _: "y",
+               out=io.StringIO(), home=world[0], manifest=manifest)  # fmt: skip
+    assert "Bash(rm *)" in job_file(world)
+
+
+def test_a_new_schedule_within_the_rules_is_imported_and_a_wider_one_waits(world: Any) -> None:
+    _, repo, _, _ = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["b"] = {"cron": "0 12 * * *", "allow": ["Bash(make lint)"]}
+    data["schedules"]["c"] = {"cron": "0 13 * * *", "allow": ["Bash(curl *)"]}
+    commit(repo, data, "two more")
+    auto(world)[0].round()
+    assert 'schedule = "0 12 * * *"' in job_file(world, "shop-b")
+    assert not (world[0] / "cfg" / "agentcron" / "jobs" / "shop-c.toml").exists()
+    [ticket] = tickets(world)
+    assert "shop-c: a new job with new rules: Bash(curl *)" in ticket.body
+
+
+def test_nothing_while_a_run_is_going_and_off_means_off(world: Any) -> None:
+    tmp, repo, env, client = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["cron"] = "0 10 * * *"
+    commit(repo, data, "later")
+    client.jobs_now(tmp / "cfg", **{"shop-a": "running"})
+    auto(world)[0].round()
+    assert 'schedule = "0 9 * * *"' in job_file(world)
+    client.jobs_now(tmp / "cfg")
+    autoimport.set_mode("shop", "off", env)
+    auto(world)[0].round()
+    assert 'schedule = "0 9 * * *"' in job_file(world)
+    autoimport.set_mode("shop", "harmless", env)
+    auto(world)[0].round()
+    assert 'schedule = "0 10 * * *"' in job_file(world)
+
+
+def test_everything_imports_rule_changes_too(world: Any) -> None:
+    _, repo, env, _ = world
+    autoimport.set_mode("shop", "everything", env)
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["allow"].append("Bash(make deploy)")
+    commit(repo, data, "deploy")
+    auto(world)[0].round()
+    assert "Bash(make deploy)" in job_file(world) and tickets(world) == []
+
+
+def test_switched_off_pauses_and_on_resumes(world: Any) -> None:
+    tmp, repo, _, client = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["enabled"] = False
+    commit(repo, data, "off")
+    auto(world)[0].round()
+    assert client.paused == {"shop-a": True}
+    client.jobs_now(tmp / "cfg")
+    data["schedules"]["a"]["enabled"] = True
+    commit(repo, data, "on")
+    auto(world)[0].round()
+    assert client.paused == {"shop-a": False}
+
+
+def test_a_broken_manifest_on_main_is_filed_and_nothing_changes(world: Any) -> None:
+    _, repo, _, _ = world
+    (repo / "wttr.json").write_text("{ not json")
+    git(repo, "commit", "-qam", "oops")
+    git(repo, "push", "-q", "origin", "HEAD:main")
+    auto(world)[0].round()
+    [ticket] = tickets(world)
+    assert ticket.title == autoimport.BROKEN_TITLE and "not JSON" in ticket.body
+    assert 'schedule = "0 9 * * *"' in job_file(world)
+
+
+def test_why_not() -> None:
+    old = 'schedule = "0 9 * * *"\nargs = ["--allowedTools", "Bash(a)"]\nprompt = "x"\n'
+    p = Path("/j/shop-a.toml")
+    assert autoimport.why_not(FileChange(p, old, old.replace("0 9", "0 10")), []) == ""
+    assert autoimport.why_not(FileChange(p, old, old.replace('"x"', '"y"')), []) == ""
+    assert autoimport.why_not(FileChange(p, old, old.replace("Bash(a)", "Bash(b)")), []) == (
+        "changes args"
+    )
+    assert autoimport.why_not(FileChange(p, "", old), []) == "a new project's first job"
+
+
+def test_the_setting_is_kept_on_this_machine(tmp_path: Path) -> None:
+    env = {"XDG_CONFIG_HOME": str(tmp_path)}
+    assert autoimport.mode("shop", env) == "harmless"
+    autoimport.set_mode("shop", "off", env)
+    assert autoimport.mode("shop", env) == "off" and autoimport.mode("blog", env) == "harmless"
+    with pytest.raises(ValueError):
+        autoimport.set_mode("shop", "yolo", env)

@@ -96,7 +96,10 @@ wttr                     # on this machine
 wttr --remote homeserver # or from your laptop, when the services run on another machine
 ```
 
-Commit `wttr.json`. When you change it (by hand, or with `wttr init` again), run:
+Commit `wttr.json`. From then on, **changes you merge to main are picked up by
+themselves**: `wttr serve` checks each imported project every 5 minutes (see
+[Auto-import](#auto-import-wttrjson-changes-on-main)). To import by hand, for example to
+try a change before you merge it:
 
 ```sh
 wttr import --check   # show what would change; writes nothing
@@ -222,6 +225,41 @@ Like agentcron's service, it keeps the PATH it was installed with, so install it
 shell where `agentcron` and your agent CLI work. While it runs, an open board leaves these
 starts to it; keys you press (`S`, `R`, `a`) still act at once. On macOS its log is
 `~/.local/share/wttr/serve.log`.
+
+## Auto-import: wttr.json changes on main
+
+Once a project is imported, you don't run `wttr import` again for everyday changes. Every 5
+minutes `wttr serve` fetches each project and reads `wttr.json` **as it is on main**: only
+merged changes count, never a file you are still editing.
+
+- **Harmless changes go live by themselves:** a new time for a schedule, a time zone or
+  timeout, a schedule switched off (paused) or on again (resumed), new `notes` or `tickets`,
+  and a new schedule that needs no rules the project's schedules don't have already.
+- **Anything that changes what a job may do waits for you:** new or changed `allow` and
+  `deny` rules, `permissions`, `setup` commands, MCP servers, the runner's settings. These
+  land on your board as one ticket per project, with the diff and the commit that made it.
+  Look, then import exactly what is on main:
+
+  ```sh
+  wttr import --main ~/projects/shop
+  ```
+
+Why not import everything? Your agents can push to main. If every change were imported, an
+agent could give itself new rights by editing `wttr.json` and merging. With `harmless`,
+that always needs you.
+
+The setting is per project and lives on your machine, never in the repository (so a
+repository can't turn on its own imports):
+
+```sh
+wttr auto-import                       # every project's setting
+wttr auto-import shop everything       # trust everything merged to shop's main
+wttr auto-import blog off              # import blog by hand only
+```
+
+`harmless` is the default. Nothing is imported while one of the project's jobs runs, and a
+`wttr.json` on main that doesn't import is filed as a ticket while the jobs keep running as
+they were. Every automatic import is written to the service log.
 
 ## The API
 

@@ -24,7 +24,7 @@ from typing import Any, Callable, TextIO
 
 from . import manifest as manifest_module
 from .agentcron import Client
-from .editing import Proposal, apply, config_dir
+from .editing import FileChange, Proposal, apply, config_dir
 from .manifest import FILE, NEVER, PLACEHOLDER, JobSpec, Mcp, Plan, plan, rule_problem
 from .paths import config_dir as wttr_config_dir
 from .sanitize import clean_line, clean_text
@@ -389,17 +389,26 @@ def _accepted(client: Client, name: str) -> Callable[[], str]:
     return lambda: client.show(name).error
 
 
-def run_import(
+@dataclass
+class ImportPlan:
+    """An import's plan, and the project's MCP file when that has to be (re)written."""
+
+    result: Plan
+    jobs_dir: Path
+    mcp_path: Path
+    mcp_text: str
+    mcp_stale: bool
+    mcp_names: list[str]
+
+
+def import_plan(
     repo: Path,
-    *,
-    check: bool,
     client: Client,
     env: Mapping[str, str] | None = None,
-    ask: Callable[[str], str] = input,
-    out: TextIO,
     home: Path | None = None,
-) -> int:
-    """Show the plan; with the owner's y, write the job files. 0 when all is well."""
+    manifest: Mapping[str, Any] | None = None,
+) -> ImportPlan:
+    """What an import of this repository would write. Writes nothing."""
     jobs_dir = config_dir(env) / "jobs"
     project_servers, names = installed_mcp(repo.resolve(), home or Path.home())
     mcp_dir = wttr_config_dir(env) / "mcp"
@@ -409,38 +418,67 @@ def run_import(
         path = str(mcp_dir / f"{project}.json") if project_servers else ""
         return Mcp(path, tuple(names))
 
-    result = plan(repo, jobs_dir, drafter(client), mcp)
+    result = plan(repo, jobs_dir, drafter(client), mcp, data=manifest)
     mcp_path = mcp_dir / f"{result.project}.json"
     mcp_stale = bool(project_servers) and (
         not mcp_path.exists() or mcp_path.read_text(encoding="utf-8") != mcp_text
     )
-    if names:
-        print(f"MCP servers every job may use: {', '.join(clean_line(n) for n in names)}", file=out)
+    return ImportPlan(result, jobs_dir, mcp_path, mcp_text, mcp_stale, list(names))
+
+
+def write_changes(changes: list[FileChange], client: Client) -> list[tuple[str, bool, str]]:
+    """Write job files, each accepted by agentcron or undone: (name, ok, message)."""
+    done = []
+    for change in changes:
+        change.path.parent.mkdir(parents=True, exist_ok=True)
+        name = change.path.stem
+        message = apply(Proposal(name, "import", [change]), _accepted(client, name))
+        done.append((name, message.startswith("Changed"), message))
+    return done
+
+
+def run_import(
+    repo: Path,
+    *,
+    check: bool,
+    client: Client,
+    env: Mapping[str, str] | None = None,
+    ask: Callable[[str], str] = input,
+    out: TextIO,
+    home: Path | None = None,
+    manifest: Mapping[str, Any] | None = None,
+) -> int:
+    """Show the plan; with the owner's y, write the job files. 0 when all is well.
+
+    manifest: the wttr.json to import instead of the working copy's (main's, for --main).
+    """
+    p = import_plan(repo, client, env, home, manifest)
+    result = p.result
+    if p.mcp_names:
+        names = ", ".join(clean_line(n) for n in p.mcp_names)
+        print(f"MCP servers every job may use: {names}", file=out)
     describe(result, out)
     if result.errors:
         print(f"\nNothing written: fix {FILE} and import again.", file=out)
         return 1
-    if not result.changes and not mcp_stale:
+    if not result.changes and not p.mcp_stale:
         print("\nThe jobs already match the manifest.", file=out)
         return 0
-    if mcp_stale:
-        print(f"\n== write {mcp_path} (the project's MCP servers, readable only by you)", file=out)
+    if p.mcp_stale:
+        print(
+            f"\n== write {p.mcp_path} (the project's MCP servers, readable only by you)", file=out
+        )
     if check:
         print(f"\nThe plan is fine: {len(result.changes)} job file(s) to write.", file=out)
         return 0
-    answer = ask(f"\nWrite these {len(result.changes)} job file(s) to {jobs_dir}? [y/N] ")
+    answer = ask(f"\nWrite these {len(result.changes)} job file(s) to {p.jobs_dir}? [y/N] ")
     if answer.strip().lower() not in ("y", "yes"):
         print("Nothing written.", file=out)
         return 1
-    if mcp_stale:
-        write_private(mcp_path, mcp_text)
-    jobs_dir.mkdir(parents=True, exist_ok=True)
+    if p.mcp_stale:
+        write_private(p.mcp_path, p.mcp_text)
     failed = 0
-    for change in result.changes:
-        name = change.path.stem
-        proposal = Proposal(name, "import", [change])
-        message = apply(proposal, _accepted(client, name))
-        ok = message.startswith("Changed")
+    for name, ok, message in write_changes(result.changes, client):
         failed += not ok
         print(f"{'ok' if ok else 'FAILED'}: {name}: {clean_line(message)}", file=out)
     if not failed:
