@@ -30,7 +30,7 @@ from . import __version__
 from .agentcron import ACTIVE_STATES, RUN_ID, Client
 from .board import is_hidden, worker_job
 from .paths import config_dir
-from .storage import MAX_QUESTION, STATUSES, Store, StoreError
+from .storage import MAX_QUESTION, STATUSES, Deleted, Store, StoreError
 from .transcript import transcript
 
 PORT = 7341
@@ -96,13 +96,20 @@ ROUTES = (
     Route("POST", "/tickets", "File a ticket (an open one with the same title counts again)",
           "add_ticket", body=("title", "body", "project", "todo")),
     Route("GET", "/tickets/{id}", "One ticket with its comments and sightings", "ticket"),
-    Route("PATCH", "/tickets/{id}", "Move a ticket to another column", "move_ticket",
+    Route("PATCH", "/tickets/{id}", "Move a ticket to another column (start queues it)",
+          "move_ticket",
           body=("status",)),
     Route("DELETE", "/tickets/{id}", "Delete a ticket", "delete_ticket"),
     Route("POST", "/tickets/{id}/comments", "Comment on a ticket as the owner", "comment",
           body=("body",)),
     Route("POST", "/tickets/{id}/start", "Put a ticket in To do and start its project's runner",
           "start_ticket"),
+    Route("POST", "/tickets/restore", "Bring back a deleted ticket from its snapshot",
+          "restore_ticket", body=("task", "sightings", "comments")),
+    Route("GET", "/tickets/{id}/snapshot", "A ticket's rows, to restore it after a delete",
+          "snapshot_ticket"),
+    Route("GET", "/jobs", "agentcron's view as the board uses it: every job and the runs going on",
+          "jobs"),
     Route("GET", "/projects", "Projects with their open tickets and schedules", "projects"),
     Route("GET", "/schedules", "agentcron jobs, without ticket runners and wttr-ask",
           "schedules", query=("all",)),
@@ -179,7 +186,7 @@ def _text(body: Mapping[str, Any], field: str, required: bool = False) -> str:
 def _action(result: Any) -> dict[str, Any]:
     if result.error:
         raise ApiError(HTTPStatus.BAD_GATEWAY, result.error)
-    return {"ok": True}
+    return {"ok": True, "message": result.message}
 
 
 class Api:
@@ -234,9 +241,7 @@ class Api:
         with self._store() as store:
             task_id = _id(r.params["id"])
             self._ticket(store, task_id)
-            if status == "todo":
-                return self._start(store, task_id)
-            store.move(task_id, status)
+            store.move(task_id, status)  # only the column: POST .../start queues it
             return self._ticket(store, task_id)
 
     def delete_ticket(self, r: Request) -> Any:
@@ -253,10 +258,10 @@ class Api:
             store.comment(task_id, body)
             return self._ticket(store, task_id)
 
-    def _start(self, store: Store, task_id: int) -> Any:
+    def _start(self, store: Store, task_id: int, run: bool = True) -> Any:
         task = store.start(task_id)
         started = ""
-        if task.project:
+        if task.project and run:
             jobs = self.client.list_jobs()
             runner = jobs.get(worker_job(task.project, jobs))
             if runner is not None and not runner.paused and runner.last_state not in ACTIVE_STATES:
@@ -268,7 +273,41 @@ class Api:
         with self._store() as store:
             task_id = _id(r.params["id"])
             self._ticket(store, task_id)
-            return self._start(store, task_id)
+            return self._start(store, task_id, run=r.body.get("run", True) is not False)
+
+    def snapshot_ticket(self, r: Request) -> Any:
+        with self._store() as store:
+            kept = store.snapshot(_id(r.params["id"]))
+            if kept is None:
+                raise ApiError(HTTPStatus.NOT_FOUND, f"no ticket #{r.params['id']}")
+            return asdict(kept)
+
+    def restore_ticket(self, r: Request) -> Any:
+        task, sightings, comments = (r.body.get(k) for k in ("task", "sightings", "comments"))
+        if (
+            not isinstance(task, dict)
+            or not isinstance(sightings, list)
+            or not isinstance(comments, list)
+        ):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "expected task, sightings and comments")
+        if (
+            not all(isinstance(row, dict) for row in [*sightings, *comments])
+            or not str(task.get("id", "")).isdigit()
+        ):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "rows must be objects; the task needs its id")
+        with self._store() as store:
+            if store.get(int(task["id"])) is not None:
+                raise ApiError(HTTPStatus.CONFLICT, f"#{task['id']} exists already")
+            restored = store.restore(Deleted(task, sightings, comments))
+            return self._ticket(store, restored.id)
+
+    def jobs(self, r: Request) -> Any:
+        result = self.client.list_jobs()
+        return {
+            "jobs": [asdict(j) for j in result.jobs],
+            "running": [asdict(run) for run in result.running],
+            "error": result.error,
+        }
 
     def projects(self, r: Request) -> Any:
         jobs = self.client.list_jobs()
