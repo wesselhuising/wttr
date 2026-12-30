@@ -158,7 +158,7 @@ only you can read and passes it to the runs.
 
 | Key | |
 |---|---|
-| `a` | **ask wttr**: type a question; wttr's own job answers it live, without leaving the board (see below) |
+| `a` | **ask wttr**: opens your conversation with wttr and a box to type in; wttr's own job answers live, without leaving the board (see below). Closed it? `a` brings it back, answers and all |
 | `d` | close a ticket (to Done) |
 | `h/l`, `j/k` | column, ticket |
 | `H/L` | move a ticket; into To do starts an agent on it |
@@ -168,7 +168,8 @@ only you can read and passes it to the runs.
 | `n`, `x`, `u`, `/` | new ticket, delete, undo the delete, filter |
 | `tab` | the schedules: `enter` details, `R` run now, `p` pause, `c` cancel a run, `o` last log |
 | `e` | on a schedule: say what to change; an agent edits copies of the job and its skill, you see the diff, `y` applies |
-| `v` | run history; `enter` opens a run's live log |
+| `v` | **all runs**, newest first: schedules, ticket runners and ask wttr together (on a schedule: only its runs); `enter` opens a run's log, live while it runs |
+| `w` | **watch what is running now**: the agent's chat as it happens (with several runs going, pick one) |
 | `P` | one project at a time |
 | `?`, `q` | help, quit |
 

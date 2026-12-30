@@ -46,6 +46,7 @@ from .board import (
     DraftWorker,
     Effect,
     ImportChanges,
+    Mode,
     Move,
     OpenAsk,
     OpenDetail,
@@ -495,7 +496,8 @@ class Controller:
             self._history_out = False
             self.board.set_history(job, result)
 
-        self._submit(lambda: self.client.runs(job), done)
+        # Every run is the whole history; one schedule's runs fit in the default.
+        self._submit(lambda: self.client.runs(job, 100 if job else 500), done)
 
     def _jobs_interval(self) -> float:
         active = any(job.last_state in ACTIVE_STATES for job in self.board.all_jobs)
@@ -821,6 +823,8 @@ class Controller:
             self._submit(lambda: self._draft_ask(jobs), self._ask_job_drafted)
         elif isinstance(effect, OpenAsk):
             self.open_conversation()
+            if effect.typing:
+                board.mode, board.input = Mode.ASK, ""
         elif isinstance(effect, ImportChanges):
             repos = list(board.imports)
             board.message = "Importing…"

@@ -22,6 +22,8 @@ MIN_COLUMN = 11
 GAP = 2  # cells between columns
 HINTS: tuple[tuple[str, str], ...] = (
     ("a", "ask wttr"),
+    ("v", "all runs"),
+    ("w", "watch running"),
     ("h/l", "column"),
     ("j/k", "ticket"),
     ("H/L", "move"),
@@ -35,7 +37,6 @@ HINTS: tuple[tuple[str, str], ...] = (
     ("/", "filter"),
     ("P", "project"),
     ("tab", "schedules"),
-    ("v", "runs"),
     ("?", "help"),
     ("q", "quit"),
 )
@@ -49,6 +50,7 @@ SCHEDULE_HINTS = (
     ("c", "cancel run"),
     ("e", "change"),
     ("v", "runs"),
+    ("w", "watch running"),
     ("tab", "tickets"),
     ("q", "quit"),
 )
@@ -419,7 +421,7 @@ def _history_body(board: Board, width: int, height: int, now: dt.datetime) -> li
     names = min(max(8, max(map(text_width, shorts.values()), default=8)), max(8, width // 4))
     tags = min(max(7, max(map(text_width, projects.values()), default=7)), max(7, width // 4))
     columns = f"   {'Started':<16}  {'Took':<8}  {'State':<10}  {'Exit':<4}  "
-    columns += pad("Project", tags) + "  " + pad("Schedule", names)
+    columns += pad("Project", tags) + "  " + pad("Job", names)
     rows = [_row(width, (columns + "  Trigger   Run", "heading"))]
     if history.error:
         return [*rows, _row(width, (f" Runs unavailable: {history.error}", "error"))]
@@ -464,7 +466,11 @@ def _header(board: Board) -> Row:
         left += [("  project ", "dim"), (board.project, "tag")]
     left += [("   a ", "key"), ("ask wttr", "dim")]
     if board.mode is Mode.RUNS and board.history is not None:
-        title = f"Runs of {board.history.job}" if board.history.job else "Runs of every schedule"
+        title = (
+            f"Runs of {board.history.job}"
+            if board.history.job
+            else "All runs: schedules, ticket runners and ask wttr"
+        )
         left = [(" ■ ", "accent"), (title, "title")]
         count = len(board.history.runs)
         right = f"{board.history.row + 1}/{count}" if count else ""
@@ -551,7 +557,9 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
                 if board.in_project(job.project) and job.last_state in ACTIVE_STATES
             )  # ticket runners too, as the rows below show
             inner = _running_rows(board, width - 2, now)[:3]
-            running = _box(width, f"Running now · {busy}" if busy else "Running now", inner)
+            running = _box(
+                width, f"Running now · {busy} · w watches live" if busy else "Running now", inner
+            )
             running.append(_row(width))
         rows += running
         middle -= len(running)
