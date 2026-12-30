@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import time
 import urllib.error
 import urllib.request
@@ -25,6 +24,8 @@ from . import __version__
 from .agentcron import Client
 from .board import is_hidden
 from .paths import config_dir
+from .remote import read_json
+from .setup import write_private
 from .storage import Store
 
 EVERY = 15  # seconds between syncs
@@ -43,12 +44,7 @@ def connect(url: str, token: str, env: Mapping[str, str] | None = None) -> Path:
     if not token.startswith("wttr_m_"):
         raise ValueError("that is not a machine token: make one with wttr hub machine add")
     path = config_path(env)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = json.dumps({"url": url.rstrip("/"), "token": token}) + "\n"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(data)
-    os.chmod(path, 0o600)
+    write_private(path, json.dumps({"url": url.rstrip("/"), "token": token}) + "\n")
     return path
 
 
@@ -92,7 +88,7 @@ def post(url: str, token: str, body: Mapping[str, Any]) -> Any:
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310
-        return json.loads(resp.read() or b"null")
+        return read_json(resp)
 
 
 @dataclass

@@ -105,6 +105,19 @@ def test_connect_saves_a_private_file(tmp_path: Path) -> None:
     assert hubsync.connected(env) == {"url": "https://hub.example", "token": "wttr_m_x"}
 
 
+def test_connect_replaces_a_readable_file_instead_of_writing_into_it(tmp_path: Path) -> None:
+    env = {"XDG_CONFIG_HOME": str(tmp_path)}
+    path = hubsync.config_path(env)
+    path.parent.mkdir(parents=True)
+    path.write_text("old")
+    path.chmod(0o644)
+    with path.open() as already_open:  # by another user, while it was readable
+        hubsync.connect("https://hub.example", "wttr_m_x", env)
+        assert already_open.read() == "old"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [p.name for p in path.parent.iterdir()] == ["hub.json"]
+
+
 def test_the_snapshot_has_no_logs(tmp_path: Path) -> None:
     with Store(tmp_path / "b.db") as s:
         t = s.add("fix", project="shop", job="shop-ci", run_id="r_1").task

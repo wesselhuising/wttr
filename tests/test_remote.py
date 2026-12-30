@@ -10,7 +10,7 @@ import pytest
 from wttr import api
 from wttr.agentcron import Client, Job, JobsResult, LogResult, Run
 from wttr.app import Controller
-from wttr.remote import Http, RemoteClient, RemoteError, RemoteStore, connect, local_only
+from wttr.remote import Http, RemoteClient, RemoteError, RemoteStore, connect, greeting, local_only
 from wttr.storage import Store
 
 from helpers import Clock, FakeClient, InlineExecutor
@@ -91,6 +91,33 @@ def test_wrong_token_is_refused(server: tuple[Http, FakeClient, Path]) -> None:
     http, _, _ = server
     with pytest.raises(RemoteError, match="wrong token"):
         RemoteStore(Http(http.base, "nope")).tasks()
+
+
+def test_an_endless_answer_is_refused(
+    server: tuple[Http, FakeClient, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http, _, _ = server
+    monkeypatch.setattr("wttr.remote.MAX_ANSWER", 20)
+    with pytest.raises(RemoteError, match="too large"):
+        RemoteStore(http).tasks()
+    with pytest.raises(RemoteError, match="HTTP 401"):  # its message is over the limit too
+        RemoteStore(Http(http.base, "nope")).tasks()
+
+
+@pytest.mark.parametrize(
+    ("target", "warns"),
+    [
+        ("homebox", False),
+        ("https://board.example", False),
+        ("http://127.0.0.1:7341", False),
+        ("http://localhost:7341", False),
+        ("http://192.168.1.20:7341", True),
+        ("http://localhost.evil.example", True),
+    ],
+)
+def test_plain_http_to_another_machine_warns(target: str, warns: bool) -> None:
+    message = greeting(target)
+    assert message.startswith("Plain http" if warns else "Connected to") and target in message
 
 
 def board(http: Http) -> Controller:
