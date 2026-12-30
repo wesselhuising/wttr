@@ -535,7 +535,11 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
         wanted = len(board.jobs.jobs) if board.jobs and board.jobs.jobs else 1
         running: list[Row] = []
         if middle >= 20 and width >= 24:
-            busy = sum(1 for job in board.schedules if job.last_state in ACTIVE_STATES)
+            busy = sum(
+                1
+                for job in board.all_jobs
+                if board.in_project(job.project) and job.last_state in ACTIVE_STATES
+            )  # card runners too, as the rows below show
             inner = _running_rows(board, width - 2, now)[:3]
             running = _box(width, f"Running now · {busy}" if busy else "Running now", inner)
             running.append(_row(width))
