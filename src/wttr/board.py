@@ -287,6 +287,9 @@ class Pager:
     ask: bool = False  # the conversation with wttr: refreshed while a question is open
     live: bool = False
     follow: bool = False  # stay at the bottom as new lines arrive
+    # The laid-out rows for (these sections, this width): wrapping a long log on every key
+    # and every frame made scrolling lag behind the keys.
+    _rows: tuple[int, int, list[Row]] | None = field(default=None, repr=False, compare=False)
 
     @property
     def lines(self) -> list[str]:
@@ -516,7 +519,16 @@ class Board:
 
     def pager_lines(self) -> list[Row]:
         pager = self.pager
-        return layout(pager.sections, self.width) if pager else []
+        if pager is None:
+            return []
+        cached = pager._rows
+        if cached is None or cached[0] != id(pager.sections) or cached[1] != self.width:
+            cached = pager._rows = (
+                id(pager.sections),
+                self.width,
+                layout(pager.sections, self.width),
+            )
+        return cached[2]
 
     def update_detail(self, task_id: int, sections: list[Section]) -> bool:
         """New content for the open details of a ticket, keeping the scroll position."""

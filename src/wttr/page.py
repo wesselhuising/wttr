@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .sanitize import clean_line, fit, text_width, wrap
+from .sanitize import clean_line, fit, pad, text_width, wrap
 
 Segment = tuple[str, str]
 Row = list[Segment]
@@ -134,7 +134,32 @@ def markdown_lines(text: str, indent: str = "") -> list[Line]:
                 lines.append([(indent + part, "normal")])
     while lines and not lines[-1]:
         lines.pop()
-    return lines
+    return _align_labels(lines)
+
+
+LABEL_COLUMN = 18  # wider labels put their text on the next line instead
+
+
+def _align_labels(lines: list[Line]) -> list[Line]:
+    """One column for every label's text; a label too wide for it gets its text below."""
+    labels = [line for line in lines if len(line) == 2 and line[0][1] == "accent"]
+    labels = [line for line in labels if line[0][0].rstrip().endswith(":")]
+    if not labels:
+        return lines
+    widths = [text_width(line[0][0]) for line in labels]
+    column = max((w for w in widths if w <= LABEL_COLUMN), default=0)
+    out: list[Line] = []
+    for line in lines:
+        if line in labels:
+            label, text = line
+            if text_width(label[0]) <= column:
+                out.append([(pad(label[0], column), "accent"), text])
+            else:
+                indent = label[0][: len(label[0]) - len(label[0].lstrip())]
+                out += [[(label[0].rstrip(), "accent")], [(indent + "  ", "normal"), text]]
+        else:
+            out.append(line)
+    return out
 
 
 def plain(section: Section) -> list[str]:

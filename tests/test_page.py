@@ -48,13 +48,20 @@ def test_markdown_lines_splits_a_labelled_paragraph_and_hangs_labels() -> None:
     )
     rows = ["".join(t for t, _ in line) for line in markdown_lines(text)]
     assert rows == [
-        "Severity: low.",
+        "Severity:     low.",
         "",
-        "Where: a.py line 3. With Content-Length: -1 it reads.",
+        "Where:        a.py line 3. With Content-Length: -1 it reads.",
         "",
         "Smallest fix: refuse.",
+    ]  # one column for the text, so it lines up
+    assert markdown_lines(text)[0][0] == ("Severity:     ", "accent")
+    wide = markdown_lines("Where: here. Recommendations given: a lot.")
+    assert ["".join(t for t, _ in line) for line in wide] == [
+        "Where: here.",
+        "",
+        "Recommendations given:",
+        "  a lot.",
     ]
-    assert markdown_lines(text)[0][0] == ("Severity: ", "accent")
 
 
 def test_markdown_lines_headings_lists_bold_and_code() -> None:

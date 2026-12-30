@@ -154,6 +154,24 @@ def _loop(screen: curses.window, controller: Controller) -> None:
         name = key_name(raw)
         if name is not None:
             controller.handle(name)
+        # Keys that came in meanwhile (a held j) are handled before the next drawing, so the
+        # screen keeps up with them instead of drawing every step.
+        screen.nodelay(True)
+        try:
+            for _ in range(64):
+                try:
+                    raw = screen.get_wch()
+                except curses.error:
+                    break
+                name = key_name(raw)
+                if name is not None:
+                    controller.handle(name)
+                if controller.quit:
+                    break
+        except KeyboardInterrupt:
+            break
+        finally:
+            screen.timeout(250)
 
 
 def run(controller: Controller) -> None:
