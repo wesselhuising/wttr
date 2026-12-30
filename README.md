@@ -39,13 +39,21 @@ Python 3.9+, standard library only. macOS and Linux.
 
 ```sh
 brew install contractorkeith/tap/agentcron wesselhuising/tap/wttr
-agentcron service install                  # after wttr: the service saves your PATH
+agentcron service install                  # runs the schedules
+wttr service install                       # starts ticket runners, answers questions, serves the API
 ```
 
 You also need at least one agent CLI, logged in once (run `claude` and follow the prompts)
 so scheduled runs can use it: Claude Code; Codex and OpenCode are experimental, see
-[Agents](#agents). Install wttr **before** `agentcron service install`: the service keeps
-the PATH it was installed with, and runs must be able to find `wttr`.
+[Agents](#agents). Install both services **after** wttr and your agent CLI, from a shell
+where they work: each keeps the PATH it was installed with, and runs must find `wttr` and
+your agent.
+
+The two services are the always-on part: agentcron fires the schedules, `wttr serve`
+starts a project's ticket runner when tickets land in To do and answers questions to wttr,
+whether or not the board is open. The board is only for looking and deciding, on this
+machine or, with [`wttr --remote`](#the-board-of-another-machine-wttr---remote), from
+another one.
 
 Update with `brew upgrade wttr`. Without Homebrew: `uv tool install
 git+https://github.com/wesselhuising/wttr` (or `pipx install …`), next to agentcron from
@@ -80,14 +88,15 @@ wttr init
 Then open the board:
 
 ```sh
-wttr
+wttr                     # on this machine
+wttr --remote homeserver # or from your laptop, when the services run on another machine
 ```
 
 Commit `wttr.json`. When you change it (by hand, or with `wttr init` again), run:
 
 ```sh
 wttr import --check   # show what would change; writes nothing
-wttr import           # show it, then write it after you say y
+wttr import           # show it and write it
 ```
 
 No agent at hand? `wttr init --no-agent` writes the draft; edit it and run `wttr import`.
@@ -319,9 +328,10 @@ uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run m
 ## Uninstall
 
 ```sh
-uv tool uninstall wttr          # or: pipx uninstall wttr
+wttr service uninstall          # stop the background service first
+brew uninstall wttr             # or: uv tool uninstall wttr / pipx uninstall wttr
 rm -r ~/.local/share/wttr       # the tickets
-rm -r ~/.config/wttr            # collected MCP settings
+rm -r ~/.config/wttr            # the API token and collected MCP settings
 ```
 
 Jobs wttr wrote stay in agentcron; remove them with `agentcron rm <name>`.
