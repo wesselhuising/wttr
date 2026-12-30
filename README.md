@@ -37,19 +37,19 @@ Python 3.9+, standard library only. macOS and Linux.
 
 ## Install
 
-You need [agentcron](https://github.com/ContractorKeith/agentcron) and at least one agent CLI
-(Claude Code; Codex and OpenCode are experimental, see [Agents](#agents)).
-
 ```sh
-brew install contractorkeith/tap/agentcron    # or build it from source, see its README
-git clone <this repository> wttr
-uv tool install ./wttr                        # or: pipx install ./wttr
-agentcron service install                     # after wttr: the service saves your PATH
+brew install wesselhuising/tap/wttr        # installs agentcron too
+agentcron service install                  # after wttr: the service saves your PATH
 ```
 
-Install wttr **before** `agentcron service install`: the service keeps the PATH it was
-installed with, and runs must be able to find `wttr`. Log in to your agent CLI once
-(run `claude` and follow the prompts) so scheduled runs can use it.
+You also need at least one agent CLI, logged in once (run `claude` and follow the prompts)
+so scheduled runs can use it: Claude Code; Codex and OpenCode are experimental, see
+[Agents](#agents). Install wttr **before** `agentcron service install`: the service keeps
+the PATH it was installed with, and runs must be able to find `wttr`.
+
+Update with `brew upgrade wttr`. Without Homebrew: `uv tool install
+git+https://github.com/wesselhuising/wttr` (or `pipx install …`), next to agentcron from
+its README.
 
 ## Quick start
 
@@ -232,6 +232,19 @@ wttr is young. Claude Code jobs are what it is used with every day; Codex and Op
 are generated and accepted by agentcron but have not had real runs yet. Planned next:
 agents answering ticket comments in the thread, and a local API server so the board can live
 on an always-on machine and be used from anywhere (see `docs/api-server.md`).
+
+## Releasing
+
+Bump `__version__` in `src/wttr/__init__.py` in a PR. After it is merged, tag main:
+
+```sh
+git tag v0.3.0 && git push origin v0.3.0
+```
+
+The `release` workflow checks that the tag matches the version, runs the checks and
+publishes a GitHub release with notes from the merged pull requests. Within the hour the
+[tap](https://github.com/wesselhuising/homebrew-tap) points its formula at it, after
+installing and testing it; `gh workflow run bump -R wesselhuising/homebrew-tap` does it now.
 
 ## Develop
 
