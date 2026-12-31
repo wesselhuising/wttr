@@ -621,3 +621,64 @@ def test_conversation_newest_first_unless_oldest(tmp_path: Path) -> None:
     talk = plain(detail_page(task, [], None, now, comments, oldest=True)[2])
     assert talk.index("  first") < talk.index("  second") and talk[-1].startswith("c adds")
     assert oldest_first({"WTTR_COMMENTS": "oldest"}) and not oldest_first({})
+
+
+def counted(store: Store, name: str) -> list[int]:
+    """Count calls of one of the store's methods (over the API each is a request)."""
+    calls: list[int] = []
+    real = getattr(store, name)
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    setattr(store, name, wrapper)
+    return calls
+
+
+def test_open_questions_are_looked_for_every_LIVE_EVERY_not_every_tick(store: Store) -> None:
+    clock = Clock()
+    c = make(store, clock=clock)
+    looked = counted(store, "open_questions")
+    for key in "jkjk":  # keys and ticks between two looks ask nothing
+        c.handle(key)
+        c.tick()
+    assert looked == []
+    clock.t += LIVE_EVERY
+    for _ in range(8):
+        c.tick()
+        c.handle("j")
+    assert len(looked) == 1
+    clock.t += LIVE_EVERY
+    c.tick()
+    c.tick()
+    assert len(looked) == 2
+
+
+def test_a_question_being_answered_is_still_followed_every_LIVE_EVERY(store: Store) -> None:
+    import json
+
+    from wttr.ask import JOB
+    from wttr.manifest import NEVER
+
+    clock, client = Clock(), FakeClient()
+    c = make(store, client, clock=clock)
+    clock.t += LIVE_EVERY
+    c.tick()  # nothing open yet
+    store.ask("why?")  # asked elsewhere (wttr ask, the hub); wttr serve's run claims it
+    store.claim_question("r_9")
+    client.log_results["r_9"] = LogResult(json.dumps({"type": "assistant"}))
+    c.tick()
+    assert client.calls.count("logs r_9") == 0  # within LIVE_EVERY of the last look
+    clock.t += LIVE_EVERY
+    c.tick()
+    c.tick()
+    assert client.calls.count("logs r_9") == 1
+    clock.t += LIVE_EVERY
+    c.tick()
+    assert client.calls.count("logs r_9") == 2
+    client.log_results["r_9"] = LogResult(json.dumps({"type": "result", "result": "Because."}))
+    c.board.set_jobs(JobsResult((Job(JOB, NEVER, last_state="succeeded", last_run_id="r_9"),)))
+    clock.t += LIVE_EVERY
+    c.tick()
+    assert store.questions()[-1].answer == "Because."

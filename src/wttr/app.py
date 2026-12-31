@@ -494,12 +494,11 @@ class Controller:
             self._reload_if_changed()
         if now - self._jobs_at >= self._jobs_interval():
             self.request_jobs()
-        if (
-            (not self._ask_out or now - self._ask_at > 30)
-            and now - self._ask_at >= LIVE_EVERY
-            and (self.store.open_questions() or (self.board.pager and self.board.pager.ask))
-        ):
-            self._check_questions()
+        if (not self._ask_out or now - self._ask_at > 30) and now - self._ask_at >= LIVE_EVERY:
+            if self.store.open_questions() or (self.board.pager and self.board.pager.ask):
+                self._check_questions()
+            else:  # none open: look again in LIVE_EVERY, not on every tick and key
+                self._ask_at, self._ask_out = now, False
         pager = self.board.pager
         if (
             pager is not None
