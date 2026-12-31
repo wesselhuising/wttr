@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
+import threading
+import urllib.error
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast
 
 import pytest
 
-from wttr import api
+from wttr import api, hubsync
 from wttr.agentcron import Client, Job, JobsResult, LogResult, Run
 from wttr.app import Controller
 from wttr.remote import Http, RemoteClient, RemoteError, RemoteStore, connect, local_only
@@ -91,6 +94,49 @@ def test_wrong_token_is_refused(server: tuple[Http, FakeClient, Path]) -> None:
     http, _, _ = server
     with pytest.raises(RemoteError, match="wrong token"):
         RemoteStore(Http(http.base, "nope")).tasks()
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_a_redirect_never_gets_the_token(code: int) -> None:
+    seen: list[str] = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("Authorization", ""))
+            self.send_response(200)
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+    elsewhere = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+
+    class Redirects(Elsewhere):
+        def do_GET(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(code)
+            self.send_header("Location", f"http://localhost:{elsewhere.server_address[1]}/")
+            self.end_headers()
+
+        do_POST = do_GET
+
+    configured = ThreadingHTTPServer(("127.0.0.1", 0), Redirects)
+    servers = (elsewhere, configured)
+    for srv in servers:
+        threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True).start()
+    base = f"http://127.0.0.1:{configured.server_address[1]}"
+    try:
+        with pytest.raises(RemoteError, match=r"redirect|HTTP 308"):
+            RemoteStore(Http(base, "tok")).tasks()
+        with pytest.raises(urllib.error.URLError):
+            hubsync.post(base, "wttr_m_x", {"unchanged": True})
+    finally:
+        for srv in servers:
+            srv.shutdown()
+            srv.server_close()
+    assert seen == []
 
 
 def board(http: Http) -> Controller:
