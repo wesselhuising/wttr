@@ -33,6 +33,7 @@ class Drafts(FakeClient):
             f"prompt = {json.dumps(s['prompt'])}",
             f'repo = "{s["repo"]}"',
             f"args = {json.dumps(list(s['args']))}",
+            f"command = {json.dumps(list(s.get('command') or []))}",
             f'timeout = "{s["timeout"]}"',
         ]
         return "\n".join(lines) + "\n", ""
@@ -253,3 +254,19 @@ def test_explain_says_what_a_rule_change_means() -> None:
     assert "may now put tickets straight into To do" in lines[1]
     assert "  -File tickets." in lines and "  +File tickets; severe ones go to To do." in lines
     assert "  -Check." not in lines  # only the changed lines of the prompt
+
+
+def test_moving_into_a_session_with_the_same_rules_is_harmless() -> None:
+    old = 'runner = "claude"\nargs = ["--allowedTools", "Bash(make lint)"]\nprompt = "x"\n'
+    wrapped = (
+        'runner = "command"\nargs = []\nprompt = "y"\n'
+        'command = ["wttr", "session", "run", "shop-a", "claude", "--", "claude", '
+        '"--allowedTools", "Bash(make lint)"]\n'
+    )
+    p = Path("/j/shop-a.toml")
+    assert autoimport.why_not(FileChange(p, old, wrapped), []) == ""
+    wider = wrapped.replace(
+        '"Bash(make lint)"]', '"Bash(make lint)", "--allowedTools", "Bash(rm *)"]'
+    )
+    assert autoimport.why_not(FileChange(p, old, wider), []) != ""
+    assert "Now allowed: Bash(rm *)" in autoimport.explain(FileChange(p, old, wider))

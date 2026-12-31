@@ -107,8 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     sess_run.add_argument("agent", choices=["claude", "codex", "opencode"])
     sess_run.add_argument("argv", nargs=argparse.REMAINDER, help="-- the CLI and its arguments")
     sess_sub.add_parser("list", help="each project's session: agent, runs, since when")
-    sess_reset = sess_sub.add_parser("reset", help="forget a project's session: a fresh start")
-    sess_reset.add_argument("project")
+    sess_reset = sess_sub.add_parser("reset", help="forget a session: a fresh start")
+    sess_reset.add_argument("project", help="a project, or a job for a per-schedule session")
     sess_reset.add_argument("agent", nargs="?", default="")
     auto = sub.add_parser(
         "auto-import",

@@ -44,6 +44,7 @@ class FakeAgentcron:
     def draft_job(self, name: str, **settings: Any) -> tuple[str, str]:
         self.drafts.append({"name": name, **settings})
         text = f'schedule = "{settings["schedule"]}"\nprompt = {json.dumps(settings["prompt"])}\n'
+        text += f"command = {json.dumps(list(settings.get('command') or []))}\n"
         return text + f"args = {json.dumps(list(settings['args']))}\n", ""
 
     def show(self, name: str) -> JobDetail:
@@ -71,16 +72,18 @@ def test_specs_add_the_standard_parts(tmp_path: Path) -> None:
     assert project == "shop" and off == ["shop-seo", "shop-cards"]  # the runner's old name
     pulse, runner = jobs
     assert pulse.name == "shop-pulse" and runner.name == "shop-tickets"
-    assert pulse.args[:3] == ["--output-format", "stream-json", "--verbose"]  # always live
-    allowed = [pulse.args[i + 1] for i, a in enumerate(pulse.args) if a == "--allowedTools"]
-    blocked = [pulse.args[i + 1] for i, a in enumerate(pulse.args) if a == "--disallowedTools"]
+    assert pulse.cli_args[:3] == ["--output-format", "stream-json", "--verbose"]  # always live
+    allowed = [pulse.cli_args[i + 1] for i, a in enumerate(pulse.cli_args) if a == "--allowedTools"]
+    blocked = [
+        pulse.cli_args[i + 1] for i, a in enumerate(pulse.cli_args) if a == "--disallowedTools"
+    ]
     assert "Skill(pulse)" in allowed and "Bash(./x.sh)" in allowed
     assert f"Bash(ln -s {repo}/.env .env)" in allowed  # {repo} filled in
     assert "Bash(git push *)" not in allowed and "Bash(sudo *)" in blocked
     assert "Use the pulse skill." in pulse.prompt and "wttr add" in pulse.prompt
     assert runner.schedule == NEVER and runner.catchup == "none"
     runner_blocked = [
-        runner.args[i + 1] for i, a in enumerate(runner.args) if a == "--disallowedTools"
+        runner.cli_args[i + 1] for i, a in enumerate(runner.cli_args) if a == "--disallowedTools"
     ]
     assert "Bash(git push origin HEAD:main*)" in runner_blocked  # ship "pr": never to main
     assert "gh pr create" in runner.prompt and "gh pr merge" not in runner.prompt
@@ -224,7 +227,7 @@ def test_every_installed_mcp_server_is_usable(tmp_path: Path) -> None:
     assert json.loads(private.read_text())["mcpServers"].keys() == {"cogny", "open panel"}
     assert oct(private.stat().st_mode & 0o777) == "0o600"
     assert "s3cret" not in out.getvalue()  # never printed
-    args = fake.drafts[0]["args"]
+    args = [*fake.drafts[0]["command"], *fake.drafts[0]["args"]]
     assert args[args.index("--mcp-config") + 1] == str(private)
     allowed = {args[i + 1] for i, a in enumerate(args) if a == "--allowedTools"}
     assert {"mcp__cogny", "mcp__open_panel", "mcp__pangram"} <= allowed
@@ -236,12 +239,12 @@ def test_every_installed_mcp_server_is_usable(tmp_path: Path) -> None:
 def test_schedules_do_not_push_to_main_unless_allowed(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     (pulse, _), main = specs(manifest(repo), repo)[1], "Bash(git push origin HEAD:main*)"
-    assert pulse.args[pulse.args.index(main) - 1] == "--disallowedTools"
+    assert pulse.cli_args[pulse.cli_args.index(main) - 1] == "--disallowedTools"
     data = manifest(repo)
     data["schedules"]["pulse"]["allow"] = ["Bash(git push origin HEAD:main)"]
     (repo / FILE).write_text(json.dumps(data))
     pulse = specs(data, repo)[1][0]
-    assert main not in pulse.args
+    assert main not in pulse.cli_args
 
 
 def test_init_imports_approved_permissions(tmp_path: Path) -> None:
@@ -275,8 +278,8 @@ def test_init_imports_approved_permissions(tmp_path: Path) -> None:
     assert "Bash(npm run *)" in data["allow"] and data["deny"] == found.deny
     _, jobs, _ = specs(manifest(repo, allow=data["allow"], deny=data["deny"]), repo)
     pulse = jobs[0]
-    assert pulse.args[pulse.args.index("Bash(dd *)") - 1] == "--disallowedTools"
-    assert f"Bash(git -C {repo} status)" in pulse.args  # {repo} filled back in
+    assert pulse.cli_args[pulse.cli_args.index("Bash(dd *)") - 1] == "--disallowedTools"
+    assert f"Bash(git -C {repo} status)" in pulse.cli_args  # {repo} filled back in
 
 
 def test_init_offers_to_move_skills_and_link_them(tmp_path: Path) -> None:
@@ -338,7 +341,7 @@ def test_every_run_starts_from_the_newest_base_branch(tmp_path: Path) -> None:
         "git switch --detach origin/trunk",
         f"ln -s {tmp_path}/.env .env",
     ]  # fetch is not repeated
-    assert "Bash(git switch --detach origin/trunk)" in pulse.args
+    assert "Bash(git switch --detach origin/trunk)" in pulse.cli_args
     assert "git switch -c ticket-<id> origin/trunk" in tickets.prompt
     assert "git rebase origin/trunk" in tickets.prompt and "origin/main" not in tickets.prompt
     _, jobs, _ = specs({**data, "base": "release"}, tmp_path, base="trunk")
@@ -357,14 +360,14 @@ def test_tickets_setting_steers_where_runs_file(tmp_path: Path) -> None:
     _, jobs, _ = specs(data, tmp_path)
     decide, inbox, todo = jobs[:3]
     assert "Add --todo to wttr add when" in decide.prompt
-    assert "Bash(wttr add * --todo*)" not in decide.args
-    assert "--todo" not in inbox.prompt and "Bash(wttr add * --todo*)" in inbox.args
+    assert "Bash(wttr add * --todo*)" not in decide.cli_args
+    assert "--todo" not in inbox.prompt and "Bash(wttr add * --todo*)" in inbox.cli_args
     assert "always add --todo" in todo.prompt
     assert (
         "Bash(wttr add * --todo*)"
         in specs({"project": "shop", "schedules": {"a": {"cron": "0 9 * * *"}}}, tmp_path)[1][
             0
-        ].args
+        ].cli_args
     )  # inbox is the default
     with pytest.raises(ManifestError, match="one of inbox, decide, todo"):
         specs({**data, "tickets": "yolo"}, tmp_path)
@@ -373,7 +376,7 @@ def test_tickets_setting_steers_where_runs_file(tmp_path: Path) -> None:
 def test_every_run_may_read_the_board(tmp_path: Path) -> None:
     data = {"project": "shop", "schedules": {"a": {"cron": "0 9 * * *"}}}
     for job in specs(data, tmp_path)[1]:
-        assert {"Bash(wttr list)", "Bash(wttr show *)", "Bash(wttr --help)"} <= set(job.args)
+        assert {"Bash(wttr list)", "Bash(wttr show *)", "Bash(wttr --help)"} <= set(job.cli_args)
 
 
 def test_schedules_are_told_the_exact_checks(tmp_path: Path) -> None:
@@ -399,12 +402,12 @@ def test_auto_permissions_use_claude_auto_mode(tmp_path: Path) -> None:
     }
     a, b, runner = specs(data, tmp_path)[1]
     for job in (a, runner):
-        assert job.args[job.args.index("--permission-mode") + 1] == "auto"
-        assert "Bash(git push --force*)" in job.args  # block rules still apply
+        assert job.cli_args[job.cli_args.index("--permission-mode") + 1] == "auto"
+        assert "Bash(git push --force*)" in job.cli_args  # block rules still apply
         assert "an automatic check reviews each action" in job.prompt
         assert "One simple command per call" not in job.prompt
         assert "Rules:" in job.prompt
-    assert b.args[b.args.index("--permission-mode") + 1] == "acceptEdits"
+    assert b.cli_args[b.cli_args.index("--permission-mode") + 1] == "acceptEdits"
     assert "One simple command per call" in b.prompt
 
 

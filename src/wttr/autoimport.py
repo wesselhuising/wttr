@@ -104,6 +104,30 @@ def _flags(args: list[str], flag: str) -> list[str]:
     return [args[i + 1] for i, a in enumerate(args[:-1]) if a == flag]
 
 
+def _list(raw: str | None) -> list[str] | None:
+    return _args(raw) if raw else []
+
+
+def effective(job: dict[str, str]) -> tuple[str, list[str]] | None:
+    """What a job file really runs, (agent CLI, its arguments), with or without wttr's
+    session launcher around it; None when it cannot be read."""
+    runner = job.get("runner", "").strip('"')
+    args, command = _list(job.get("args")), _list(job.get("command"))
+    if args is None or command is None:
+        return None
+    if runner == "command" and command[:3] == ["wttr", "session", "run"] and "--" in command:
+        base = command[command.index("--") + 1 :]
+        agent = command[4] if len(command) > 4 else ""
+        if agent == "claude" and base[:1] == ["claude"]:
+            return "claude", base[1:] + args
+        if agent == "codex" and base[:2] == ["codex", "exec"]:
+            return "codex", base[2:] + args
+        return agent, base + args
+    if runner in ("claude", "codex", ""):
+        return runner or "claude", args
+    return "opencode" if "opencode" in command else "command", command + args
+
+
 def why_not(change: FileChange, existing: list[str]) -> str:
     """'' when the change is harmless, else what makes it need the owner."""
     new = fields(change.new)
@@ -112,19 +136,26 @@ def why_not(change: FileChange, existing: list[str]) -> str:
         risky = sorted(
             k for k in set(old) | set(new) if old.get(k) != new.get(k) and k not in HARMLESS
         )
+        # Into or out of an ongoing session: the same CLI, same arguments, is harmless.
+        same = effective(old) is not None and effective(old) == effective(new)
+        if same and set(risky) <= {"runner", "args", "command"}:
+            risky = []
         return f"changes {', '.join(risky)}" if risky else ""
     # A new job: no wider than the project's jobs are now.
     if not existing:
         return "a new project's first job"
     olds = [fields(text) for text in existing]
-    args = _args(new.get("args", ""))
-    old_args = [_args(o.get("args", "")) for o in olds]
-    if args is None or any(a is None for a in old_args):
+    mine, theirs = effective(new), [effective(o) for o in olds]
+    if mine is None or any(t is None for t in theirs):
         return "arguments wttr cannot read"
-    known = [a for a in old_args if a is not None]
-    for key in ("runner", "repo", "command"):
-        if new.get(key) not in {o.get(key) for o in olds}:
-            return f"a new job with another {key}"
+    known = [t[1] for t in theirs if t is not None and t[0] == mine[0]]
+    if not known:
+        return f"a new job with another agent ({mine[0]})"
+    if new.get("repo") not in {o.get("repo") for o in olds}:
+        return "a new job in another folder"
+    args = mine[1]
+    if mine[0] not in ("claude", "codex") and args not in known:
+        return "a new job with other settings"  # OpenCode: its rules live in its config
     # Its own skill is no new right: what a skill may run is still the allow rules.
     rules = {r for r in _flags(args, "--allowedTools") if not r.startswith("Skill(")}
     allowed = set().union(*(_flags(a, "--allowedTools") for a in known))
@@ -167,13 +198,14 @@ def explain(change: FileChange) -> list[str]:
     and the prompt's changed lines only. No whole files: a one-rule change must stand out."""
     new = fields(change.new)
     if not change.old:
-        args = _args(new.get("args", "")) or []
-        rules = _flags(args, "--allowedTools")
+        found = effective(new)
+        rules = _flags(found[1] if found else [], "--allowedTools")
         head = [f"A new job, {new.get('schedule', '-')}, allowed to run:"]
         return head + [f"  {rule}" for rule in rules]
     old = fields(change.old)
     lines: list[str] = []
-    before, after = _args(old.get("args", "")) or [], _args(new.get("args", "")) or []
+    was, now = effective(old), effective(new)
+    before, after = (was[1] if was else []), (now[1] if now else [])
     for flag, gained, lost in (
         ("--allowedTools", "Now allowed", "No longer allowed"),
         ("--disallowedTools", "Now blocked", "No longer blocked"),
@@ -195,9 +227,12 @@ def explain(change: FileChange) -> list[str]:
         if old_values != new_values:
             shown = f"{', '.join(old_values) or '-'} → {', '.join(new_values) or '-'}"
             lines.append(f"{flag.lstrip('-')}: {shown}")
+    same_cli = was is not None and was[0] == (now[0] if now else None)
     for key in sorted(set(old) | set(new)):
         if key in ("args", "prompt") or old.get(key) == new.get(key):
             continue
+        if key in ("runner", "command") and same_cli:
+            continue  # the rules above say what changed; the launcher is wttr's
         lines.append(f"{key}: {old.get(key, '-')} → {new.get(key, '-')}")
     if old.get("prompt") != new.get("prompt"):
         diff = [
