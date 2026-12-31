@@ -3,18 +3,21 @@ from __future__ import annotations
 import io
 import json
 import os
+import random
 import stat
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from dataclasses import asdict
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from wttr import hub, hubsync
+from wttr import hub, hubsync, storage
 from wttr.agentcron import Client, Job, JobsResult, Run
+from wttr.board import is_hidden
 from wttr.storage import Store
 
 from helpers import Clock, FakeClient
@@ -118,6 +121,93 @@ def test_the_snapshot_has_no_logs(tmp_path: Path) -> None:
     assert snap["tickets"][0]["comments"][0]["body"] == "go"
     assert snap["running"][0]["id"] == "r_1"
     assert "log" not in json.dumps(snap).lower().replace("blog", "")
+
+
+def old_board(store: Store, client: Client) -> dict[str, Any]:
+    """hubsync.board() as it was before 0.11.1: every task, then 2 queries per kept ticket."""
+    tickets = store.tasks()
+    done = [t for t in tickets if t.status == "done"][: hubsync.DONE_KEPT]
+    kept = [t for t in tickets if t.status != "done"] + done
+    jobs = client.list_jobs()
+    return {
+        "tickets": [
+            {
+                **asdict(t),
+                "comments": [asdict(c) for c in store.comments(t.id)],
+                "sightings": [asdict(s) for s in store.sightings(t.id)],
+            }
+            for t in kept
+        ],
+        "schedules": [
+            {**asdict(j), "project": j.project, "short": j.short}
+            for j in jobs.jobs
+            if not is_hidden(j.name)
+        ],
+        "running": [asdict(r) for r in jobs.running],
+        "agentcron_error": jobs.error,
+    }
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_snapshot_is_byte_identical_to_the_old_one(
+    tmp_path: Path, seed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(storage, "IDS_PER_QUERY", 7)  # many chunks
+    rnd = random.Random(seed)  # noqa: S311 - test data
+    stamps = [f"2026-01-0{d}T00:00:00+00:00" for d in range(1, 6)]  # few: ties on purpose
+    with Store(tmp_path / "b.db") as s:
+        db = s._db
+        for i in range(1, 400):
+            status = rnd.choice(["inbox", "todo", "doing", "done", "done", "done"])
+            db.execute(
+                "INSERT INTO tasks (id, title, body, status, project, job, run_id, seen,"
+                " created_at, updated_at, agent, until) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (i, f"t{i} \u00e9\U0001f600", "b" * rnd.randint(0, 9), status, rnd.choice("ab"),
+                 "j", f"r{i}", 1, rnd.choice(stamps), rnd.choice(stamps), "", ""),
+            )  # fmt: skip
+            for k in range(rnd.choice([0, 0, 1, 3, 12])):
+                db.execute(
+                    "INSERT INTO comments (task_id, author, body, run_id, created_at)"
+                    " VALUES (?,?,?,?,?)",
+                    (i, rnd.choice(["you", "worker"]), f"c{k}", "", rnd.choice(stamps)),
+                )
+            for k in range(rnd.randint(0, 4)):
+                db.execute(
+                    "INSERT INTO sightings (task_id, job, run_id, seen_at) VALUES (?,?,?,?)",
+                    (i, "j", f"r{i}-{k}", rnd.choice(stamps)),
+                )
+        jobs = JobsResult(
+            (Job("shop-ci", repo="/x/shop"), Job("wttr-ask")),
+            running=(Run("r_1", job="shop-ci", state="running"),),
+        )
+        client = cast(Client, FakeClient(jobs))
+        old, new = old_board(s, client), hubsync.board(s, client)
+    assert len(new["tickets"]) > hubsync.DONE_KEPT  # open ones and the newest done ones
+    assert json.dumps(new, sort_keys=True) == json.dumps(old, sort_keys=True)
+    assert json.dumps(new) == json.dumps(old)  # key order too
+
+
+def test_a_board_too_big_for_the_hub_is_said_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert hubsync.HUB_LIMIT == hub.MAX_SYNC
+    env = {"XDG_CONFIG_HOME": str(tmp_path)}
+    hubsync.connect("https://hub.example", "wttr_m_x", env)
+    with Store(tmp_path / "b.db") as s:
+        s.add("fix", "x" * 5000, project="shop")
+    sent: list[Any] = []
+    out = io.StringIO()
+    sync = hubsync.Sync(
+        tmp_path / "b.db", cast(Client, FakeClient()), out,
+        send=lambda url, token, body: sent.append(body), env=env,
+    )  # fmt: skip
+    monkeypatch.setattr(hubsync, "HUB_LIMIT", 4096)
+    assert sync.once() == "failed" and sync.once() == "failed"
+    assert not sent
+    assert out.getvalue().count("over the hub's") == 1
+    monkeypatch.setattr(hubsync, "HUB_LIMIT", hub.MAX_SYNC)
+    assert sync.once() == "full" and len(sent) == 1
+    assert "syncing again" in out.getvalue()
 
 
 def test_sync_sends_full_then_unchanged(tmp_path: Path) -> None:
