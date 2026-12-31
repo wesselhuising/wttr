@@ -18,14 +18,17 @@ runs, so a job file never changes in the middle of a run.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -276,13 +279,47 @@ def summary(change: FileChange) -> str:
 # -- git ------------------------------------------------------------------------------------------
 
 
-def _git(repo: Path, *args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+FETCH_TIMEOUT = 30  # seconds: a remote that accepts and never answers holds only itself
+FETCHERS = 4  # projects fetched at once
+
+
+def _git(repo: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    """git with a timeout that stops git and its helpers (git-remote-http, ssh) too.
+
+    subprocess.run's timeout kills only git; its helpers would live on, orphaned, for as long
+    as the remote hangs. So on POSIX git starts its own process group and the whole group goes.
+    """
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    return subprocess.run(
+    posix = os.name == "posix"
+    with subprocess.Popen(
         ["git", "-C", str(repo), *args],
-        capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-        check=False, env=env,
-    )  # fmt: skip
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
+        env=env, start_new_session=posix,
+    ) as proc:  # fmt: skip
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if posix:
+                with contextlib.suppress(OSError):  # the group is gone already
+                    os.killpg(proc.pid, signal.SIGKILL)
+            proc.kill()
+            proc.communicate()
+            raise subprocess.TimeoutExpired(proc.args, timeout) from None
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def fetch_main(repo: Path) -> str:
+    """git fetch origin's main branch: '' when done, else why not (never raises).
+
+    A fetch git refuses (offline, no rights) is '': the main fetched last time still counts.
+    """
+    try:
+        _git(repo, "fetch", "--quiet", "origin", default_branch(repo), timeout=FETCH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return f"git fetch timed out after {FETCH_TIMEOUT} seconds"
+    except OSError as exc:
+        return f"git fetch: {exc}"
+    return ""
 
 
 def main_manifest(repo: Path, fetch: bool = True) -> tuple[dict[str, Any] | None, str]:
@@ -333,23 +370,35 @@ class AutoImport:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(sorted(names)))
 
-    def _file(self, project: str, title: str, body: str, key: str) -> None:
+    def _file(self, project: str, title: str, body: str, key: str) -> bool:
+        """File a ticket; False when this one is on the board already."""
         if self._held.get(project + title) == key:
-            return  # already on the board
+            return False
         with Store(self.db) as store:
             store.add(title, body, project=project, job=AUTHOR)
         self._held[project + title] = key
+        return True
 
     def round(self) -> None:
         jobs = self.client.list_jobs()
         if jobs.error and not jobs.jobs:
             return
-        for project, folder in sorted(project_dirs(jobs).items()):
-            setting = mode(project, self.env)
-            if setting == "off":
+        dirs = project_dirs(jobs)
+        settings = {p: mode(p, self.env) for p in dirs}
+        todo = {p: f for p, f in dirs.items() if settings[p] != "off"}
+        # Fetches only touch each repository's own refs, so they run side by side: a remote
+        # that hangs holds up only itself. Everything after them runs one project at a time.
+        failed: dict[str, str] = {}
+        if self.fetch and todo:
+            folders = sorted(set(todo.values()))
+            with ThreadPoolExecutor(min(FETCHERS, len(folders))) as pool:
+                failed = dict(zip(folders, pool.map(lambda f: fetch_main(Path(f)), folders)))
+        for project, folder in sorted(todo.items()):
+            if failed.get(folder):
+                self.say(f"auto-import {project}: {failed[folder]}")
                 continue
             try:
-                self.project(project, Path(folder), jobs, setting)
+                self.project(project, Path(folder), jobs, settings[project])
             except Exception as exc:
                 self.say(f"auto-import {project}: {exc}")
 
@@ -357,7 +406,7 @@ class AutoImport:
         if any(j.project == project and j.last_state in ACTIVE_STATES for j in jobs.jobs):
             return  # a run is going: try again next round
         try:
-            data, commit = main_manifest(repo, self.fetch)
+            data, commit = main_manifest(repo, fetch=False)  # round() fetched it
         except ManifestError as exc:
             self._file(
                 project, BROKEN_TITLE, f"{exc}\n\nThe jobs keep running as they are.", str(exc)
@@ -436,8 +485,8 @@ class AutoImport:
                 "- Not fine: change wttr.json on main; the next change asks again. Close this",
                 "  ticket meanwhile.",
             ]
-            self._file(project, HELD_TITLE, "\n".join(lines), key)
-            self.say(f"auto-import {project}: {len(held)} change(s) wait for you on the board")
+            if self._file(project, HELD_TITLE, "\n".join(lines), key):  # said once, not each round
+                self.say(f"auto-import {project}: {len(held)} change(s) wait for you on the board")
 
     def _settled(self, project: str) -> None:
         """Nothing waits any more (imported by hand, or changed back): close the old ticket."""
