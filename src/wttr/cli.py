@@ -94,6 +94,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="import wttr.json as it is on origin's main branch, not the working copy",
     )
+    sess = sub.add_parser(
+        "session",
+        help='one ongoing agent session per project ("session": "project" in wttr.json)',
+        description='Jobs with "session": "project" run through `wttr session run`, which '
+        "starts or resumes the project's session for its agent CLI, so each run sees the "
+        "earlier ones.",
+    )
+    sess_sub = sess.add_subparsers(dest="action", metavar="action", required=True)
+    sess_run = sess_sub.add_parser("run", help="run a job in its project's session (jobs use this)")
+    sess_run.add_argument("project")
+    sess_run.add_argument("agent", choices=["claude", "codex", "opencode"])
+    sess_run.add_argument("argv", nargs=argparse.REMAINDER, help="-- the CLI and its arguments")
+    sess_sub.add_parser("list", help="each project's session: agent, runs, since when")
+    sess_reset = sess_sub.add_parser("reset", help="forget a project's session: a fresh start")
+    sess_reset.add_argument("project")
+    sess_reset.add_argument("agent", nargs="?", default="")
     auto = sub.add_parser(
         "auto-import",
         help="what wttr serve imports by itself when wttr.json changes on main",
@@ -453,6 +469,26 @@ def cmd_serve(args: argparse.Namespace, store: Store) -> int:
     return 0
 
 
+def cmd_session(args: argparse.Namespace) -> int:
+    from . import session
+
+    if args.action == "run":
+        argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+        if not argv:
+            print(f"{PROG} session run: the CLI to run goes after --", file=sys.stderr)
+            return 2
+        return session.run(args.project, args.agent, argv, sys.stdin.read())
+    if args.action == "reset":
+        if session.reset(args.project, args.agent):
+            print(f"{args.project}: the next run starts a new session")
+            return 0
+        print(f"{args.project}: no session to forget")
+        return 1
+    lines = session.describe()
+    print("\n".join(lines) if lines else "No project sessions yet")
+    return 0
+
+
 def cmd_auto_import(args: argparse.Namespace) -> int:
     from . import autoimport
     from .agentcron import Client
@@ -677,6 +713,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_hub(args)
         if args.command == "auto-import":
             return cmd_auto_import(args)
+        if args.command == "session":
+            return cmd_session(args)
         with Store(db_path()) as store:
             if store.backup_path is not None:
                 print(
