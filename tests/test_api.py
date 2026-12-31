@@ -15,7 +15,7 @@ from wttr import api
 from wttr.agentcron import Client, Job, JobsResult, LogResult
 from wttr.storage import Store
 
-from helpers import FakeClient
+from helpers import FakeClient, post_headers
 
 EVENTS = "\n".join(
     json.dumps(e)
@@ -158,5 +158,16 @@ def test_over_http_the_token_is_required(setup: tuple[api.Api, FakeClient, Path]
         assert get("/tickets", "Bearer s3cret", b"[1]")[0] == 400
         assert get("/tickets", "Bearer s3cret", b"not json")[0] == 400
         assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.shutdown()
+
+
+def test_a_bad_length_is_refused_without_reading(setup: tuple[api.Api, FakeClient, Path]) -> None:
+    server = api.start(setup[0], "s3cret", 0)
+    at = int(server.server_address[1])
+    try:
+        for length in ("-1", "x", "1_0", "9" * 5000):
+            assert post_headers(at, "/tickets", length, "Bearer s3cret") == 400
+        assert post_headers(at, "/tickets", str(api.MAX_BODY + 1), "Bearer s3cret") == 413
     finally:
         server.shutdown()

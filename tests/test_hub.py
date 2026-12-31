@@ -4,6 +4,7 @@ import io
 import json
 import os
 import stat
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -17,7 +18,7 @@ from wttr import hub, hubsync
 from wttr.agentcron import Client, Job, JobsResult, Run
 from wttr.storage import Store
 
-from helpers import Clock, FakeClient
+from helpers import Clock, FakeClient, post_headers
 
 BOARD = {
     "tickets": [
@@ -149,8 +150,6 @@ def test_sync_sends_full_then_unchanged(tmp_path: Path) -> None:
 def test_end_to_end_machine_pushes_app_reads(tmp_path: Path, store: hub.HubStore) -> None:
     machine, app = store.add_token("machine", "home"), store.add_token("app", "web", ("read",))
     server = hub.serve(store, "127.0.0.1", 0, origins=("https://ui.example",))
-    import threading
-
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
@@ -183,5 +182,21 @@ def test_end_to_end_machine_pushes_app_reads(tmp_path: Path, store: hub.HubStore
             "/status", {"Authorization": f"Bearer {app}", "Origin": "https://evil.example"}
         )
         assert headers.get("Access-Control-Allow-Origin") is None
+    finally:
+        server.shutdown()
+
+
+def test_a_body_is_read_only_with_a_token_and_a_good_length(store: hub.HubStore) -> None:
+    machine = store.add_token("machine", "home")
+    server = hub.serve(store, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    at = int(server.server_address[1])
+    try:
+        for length in ("-1", "10", str(hub.MAX_SYNC + 1)):
+            assert post_headers(at, "/sync", length) == 401
+            assert post_headers(at, "/sync", length, "Bearer wttr_m_nope") == 401
+        for length in ("-1", "x", "1_0", "9" * 5000):
+            assert post_headers(at, "/sync", length, f"Bearer {machine}") == 400
+        assert post_headers(at, "/sync", str(hub.MAX_SYNC + 1), f"Bearer {machine}") == 413
     finally:
         server.shutdown()

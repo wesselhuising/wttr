@@ -32,7 +32,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
-from .api import ApiError, Route
+from .api import ApiError, Route, body_length
 from .paths import data_dir
 
 PORT = 7350
@@ -283,13 +283,20 @@ class Hub:
         self.store.save_board(machine, snapshot, str(body.get("version", "")))
         return {"ok": True}
 
+    def _who(self, auth: str) -> tuple[str, str, tuple[str, ...]] | None:
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+        return self.store.who(token) if token else None
+
+    def knows(self, auth: str) -> bool:
+        with self.lock:
+            return self._who(auth) is not None
+
     def handle(
         self, method: str, raw: str, auth: str, body: Mapping[str, Any]
     ) -> tuple[HTTPStatus, Any]:
         url = urlsplit(raw)
-        token = auth[7:] if auth.startswith("Bearer ") else ""
         with self.lock:
-            who = self.store.who(token) if token else None
+            who = self._who(auth)
             if who is None:
                 return HTTPStatus.UNAUTHORIZED, {"error": "missing or wrong token"}
             kind, name, scopes = who
@@ -367,9 +374,14 @@ def make_handler(hub: Hub, origins: tuple[str, ...]) -> type[BaseHTTPRequestHand
             self._json(*hub.handle("GET", self.path, self.headers.get("Authorization", ""), {}))
 
         def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_SYNC:
-                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "body too large"})
+            auth = self.headers.get("Authorization", "")
+            if not hub.knows(auth):  # before the body: a stranger's is never read
+                self._json(HTTPStatus.UNAUTHORIZED, {"error": "missing or wrong token"})
+                return
+            try:
+                length = body_length(self.headers.get("Content-Length"), MAX_SYNC)
+            except ApiError as exc:
+                self._json(exc.status, {"error": str(exc)})
                 return
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
@@ -379,7 +391,6 @@ def make_handler(hub: Hub, origins: tuple[str, ...]) -> type[BaseHTTPRequestHand
             if not isinstance(body, dict):
                 self._json(HTTPStatus.BAD_REQUEST, {"error": "expected a JSON object"})
                 return
-            auth = self.headers.get("Authorization", "")
             self._json(*hub.handle("POST", self.path, auth, body))
 
     return Handler
