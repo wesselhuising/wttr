@@ -379,6 +379,8 @@ class Board:
     imports: list[str] = field(default_factory=list)  # repos whose wttr.json an answer changed
     confirm_actions: bool = False  # WTTR_CONFIRM=1: ask y/N before delete, run, cancel, start
     comment_counts: dict[int, int] = field(default_factory=dict)
+    today: str = ""  # YYYY-MM-DD: tickets parked in Later until after it stay out of the Inbox
+    done_since: str = ""  # Done shows tickets closed since this timestamp; '' shows them all
 
     # -- data ------------------------------------------------------------------------------
 
@@ -515,12 +517,31 @@ class Board:
         if not self.filter:
             return True
         needle = self.filter.casefold()
-        haystack = (task.title, task.body, task.project, task.job, f"#{task.id}")
+        later = f"later until {task.until}" if task.until else ""
+        haystack = (task.title, task.body, task.project, task.job, f"#{task.id}", later)
         return any(needle in text.casefold() for text in haystack)
+
+    def folded(self, task: Task) -> bool:
+        """Out of sight unless searched for: parked in Later, or closed long ago."""
+        if task.until and task.status != "done":
+            return not self.today or task.until > self.today
+        return bool(task.status == "done" and self.done_since and task.updated_at < self.done_since)
 
     def column(self, index: int) -> list[Task]:
         status = STATUSES[index]
-        return [t for t in self.tasks if t.status == status and self.matches(t)]
+        return [
+            t for t in self.tasks
+            if t.status == status and self.matches(t) and (self.filter or not self.folded(t))
+        ]  # fmt: skip
+
+    def hidden(self, index: int) -> int:
+        """Tickets of a column folded away (Later, older Done); a search shows them."""
+        if self.filter:
+            return 0
+        status = STATUSES[index]
+        return sum(
+            t.status == status and self.in_project(t.project) and self.folded(t) for t in self.tasks
+        )
 
     @property
     def selected(self) -> Task | None:

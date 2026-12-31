@@ -15,6 +15,7 @@ from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
+from . import tidy
 from .agentcron import (
     ACTIVE_STATES,
     FAILED_STATES,
@@ -70,8 +71,8 @@ from .editing import config_dir as agentcron_config_dir
 from .manifest import FILE as MANIFEST
 from .manifest import PLACEHOLDER
 from .page import Line, Section, kv, markdown_lines, text_lines
+from .paths import close_after, confirming, done_days, oldest_first
 from .paths import config_dir as wttr_config_dir
-from .paths import confirming, oldest_first
 from .render import relative, run_style, short_time, span, took
 from .serve import service_alive
 from .setup import installed_mcp, run_import, write_private
@@ -296,6 +297,7 @@ class Controller:
         self._ask_at, self._ask_out = clock(), False
         self._imports_text = ""
         self._deleted: Deleted | None = None  # the last deleted ticket, for u
+        self._woken_at, self._tidied_at = clock() - 60, clock()  # quiet reports: in 10 min
         self.reload()
 
     # -- ask wttr ---------------------------------------------------------------------------
@@ -450,6 +452,9 @@ class Controller:
         except StoreError as exc:  # a remote board that lost its server: keep what it shows
             self.board.message = f"Tickets unavailable: {exc}"
             return
+        now = self._now()
+        self.board.today = tidy.today(now.astimezone())
+        self.board.done_since = tidy.done_cutoff(done_days(), now)
         self.board.set_tasks(tasks, select_id)
         self.board.comment_counts = counts
 
@@ -484,6 +489,7 @@ class Controller:
         ):
             self._live_at, self._live_out = now, True
             self._fetch_log(pager.run_id, refresh=True)
+        self._tidy(now)
         history = self.board.history
         if (
             history is not None
@@ -493,6 +499,33 @@ class Controller:
         ):
             self.request_history(history.job)
         self.poll()
+
+    def _tidy(self, now: float) -> None:
+        """What wttr serve does to keep the board tidy, while it does not run. Only on this
+        machine's own board: a remote board's server does it there."""
+        if not isinstance(self.store, Store) or now - self._woken_at < 60:
+            return
+        self._woken_at = now
+        if self._service():
+            return
+        if tidy.wake(self.store):
+            self.reload()
+        jobs = self.board.jobs
+        after = close_after()
+        if jobs is None or after <= 0 or now - self._tidied_at < tidy.EVERY:
+            return
+        self._tidied_at = now
+        found = tidy.quiet_candidates(self.store, jobs)
+        if not found:
+            return
+        names = {task.job for task, _ in found}
+        store = self.store
+
+        def done(starts: dict[str, list[dt.datetime]]) -> None:
+            if tidy.close(store, found, starts, after):
+                self.reload()
+
+        self._submit(lambda: tidy.good_runs(self.client, names), done)
 
     def request_history(self, job: str) -> None:
         self._history_at, self._history_out = self._clock(), True
@@ -774,12 +807,16 @@ class Controller:
             name, paused = effect.name, effect.paused
             self._submit(lambda: self.client.set_paused(name, paused), self._action_done)
         elif isinstance(effect, AddComment):
-            task = self.store.comment(effect.task_id, effect.text)
+            task = self.store.reply(effect.task_id, effect.text)
             self.reload(select_id=task.id)
             self._refresh_detail(task)
-            board.message = f"Commented on #{task.id}"
-            if task.agent == "waiting":
-                board.message += " · press S to hand it back to Claude"
+            if task.status == "done":
+                board.message = f"Closed #{task.id}"
+            elif task.agent == "queued":
+                board.message = f"Handed #{task.id} back to {worker_job(task.project, board.jobs)}"
+                self._continue_queues()
+            else:
+                board.message = f"Commented on #{task.id}"
         elif isinstance(effect, StartTicket):
             task = self.store.start(effect.task_id)
             self.reload(select_id=task.id)

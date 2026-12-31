@@ -298,7 +298,8 @@ Use the {skill} skill.
 {notes}
 When you find work you will not finish in this run, file it on the owner's board:
   wttr add "short title" --body "what, why, and what you would do"
-Use the same title when you report the same thing again; the board counts it.
+Use the same title when you report the same thing again; the board counts it. Report it
+again on every run while it still holds: a report your runs stop repeating closes by itself.
 {tickets}
 How to run commands (the permission checks refuse anything else):
 - One simple command per call. No $VARIABLES, no $(...), no quoting tricks, no loops.
@@ -346,9 +347,12 @@ Then repeat until it prints "No queued tasks.":
 7. Hand the ticket back, always, with one of:
    wttr comment <id> "what you changed, the PR link, what you checked" --done
    wttr comment <id> "what is done, what is left, and what you need" --ask
+   wttr comment <id> "what is done, and what happens on that day" --until YYYY-MM-DD
    --done only when everything the ticket asks for is finished. If any step was refused, or
    any part is left for the owner (a permission, a decision, a manual step), it is --ask,
-   even when the rest is merged.
+   even when the rest is merged. --until when the rest must wait for a date (a measurement,
+   a release) and nothing is needed from the owner: the ticket goes to Later and comes back
+   to you on that day. Never --ask only to say that you are waiting.
 
 How to run commands (the permission checks refuse anything else):
 - One simple command per call. No $VARIABLES, no $(...), no quoting tricks, no loops.

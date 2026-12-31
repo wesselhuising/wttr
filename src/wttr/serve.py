@@ -30,9 +30,11 @@ from .agentcron import ACTIVE_STATES, FAILED_STATES, Client, JobsResult
 from .ask import JOB as ASK_JOB
 from .ask import final_answer, runner_ready
 from .board import worker_job
-from .paths import data_dir
+from .paths import close_after, data_dir
 from .sanitize import clean_line
 from .storage import Store
+from .tidy import EVERY as TIDY_EVERY
+from .tidy import close_quiet, wake
 
 EVERY = 30  # seconds between rounds
 KICK_AGAIN = 120  # seconds before the same job is started again (the service needs a moment)
@@ -63,6 +65,7 @@ class Service:
     clock: Callable[[], float] = time.time
     beat: Path | None = None
     kicked: dict[str, float] = field(default_factory=dict)
+    tidied: float = -TIDY_EVERY
 
     def say(self, text: str) -> None:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.clock()))
@@ -77,8 +80,19 @@ class Service:
         if jobs.error and not jobs.jobs:
             self.say(f"agentcron: {jobs.error}")
             return
+        self.tidy(jobs)
         self.queues(jobs)
         self.questions(jobs)
+
+    def tidy(self, jobs: JobsResult) -> None:
+        """Later tickets whose day has come; reports their schedule stopped making."""
+        for task in wake(self.store):
+            self.say(f"#{task.id} is back from Later")
+        if self.clock() - self.tidied < TIDY_EVERY:
+            return
+        self.tidied = self.clock()
+        for task in close_quiet(self.store, self.client, jobs, close_after()):
+            self.say(f"closed #{task.id}: {task.job} stopped reporting it")
 
     def _kick(self, name: str, why: str) -> None:
         now = self.clock()

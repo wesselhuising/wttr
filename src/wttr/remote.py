@@ -156,6 +156,13 @@ class RemoteStore:
             Task, self.http.call("POST", f"/tickets/{int(task_id)}/comments", {"body": body})
         )
 
+    def reply(self, task_id: int, body: str) -> Task:
+        # The server decides, as Store.reply does: the comments route is the owner's reply.
+        return self.comment(task_id, body)
+
+    def wake(self, today: str) -> list[Task]:
+        return []  # the server's wttr serve brings Later tickets back
+
     def start(self, task_id: int) -> Task:
         # The board starts the runner itself right after, as it does locally.
         return _make(Task, self.http.call("POST", f"/tickets/{int(task_id)}/start", {"run": False}))

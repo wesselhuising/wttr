@@ -59,6 +59,25 @@ def oldest_first(env: Mapping[str, str] | None = None) -> bool:
     return env.get("WTTR_COMMENTS", "").strip().lower() in ("oldest", "oldest-first")
 
 
+def _days(env: Mapping[str, str] | None, name: str, default: int) -> int:
+    env = os.environ if env is None else env
+    try:
+        return max(0, int(env.get(name, "").strip() or default))
+    except ValueError:
+        return default
+
+
+def done_days(env: Mapping[str, str] | None = None) -> int:
+    """WTTR_DONE_DAYS (default 7): Done shows tickets closed this many days back; 0: all."""
+    return _days(env, "WTTR_DONE_DAYS", 7)
+
+
+def close_after(env: Mapping[str, str] | None = None) -> int:
+    """WTTR_CLOSE_AFTER (default 3): a schedule's report closes after this many good runs
+    of that schedule that did not report it again; 0: never."""
+    return _days(env, "WTTR_CLOSE_AFTER", 3)
+
+
 def confirming(env: Mapping[str, str] | None = None) -> bool:
     """WTTR_CONFIRM=1: ask y/N before acting (delete, run, cancel, start, write jobs)."""
     env = os.environ if env is None else env

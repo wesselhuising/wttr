@@ -40,6 +40,7 @@ All four checks must pass before a commit. Small commits; never push or add a re
 | `hub_page/` | the hub's read-only page: static HTML, CSS, JS (textContent only, strict CSP) | no |
 | `hubsync.py` | `wttr serve` pushing this machine's board to a hub (outgoing only) | no |
 | `session.py` | `wttr session run`: one ongoing agent session per project, for each agent CLI | no |
+| `tidy.py` | Later tickets back on their day; reports their schedule stopped making closed | no |
 | `autoimport.py` | `wttr serve` importing main's wttr.json: harmless changes, the rest waits | no |
 | `app.py` | Controller: applies Effects to store/agentcron, background calls | no |
 | `ui.py` | curses drawing and key translation only | yes |
