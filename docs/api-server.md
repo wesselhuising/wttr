@@ -89,7 +89,7 @@ and live output, without anything of the board installed or stored locally besid
 How it reaches the server, safest first:
 
 1. **SSH tunnel (the default).** The server keeps listening on 127.0.0.1 only. The TUI runs
-   `ssh -N -L <free port>:127.0.0.1:7341 homebox` itself (argument list, no shell) when given
+   `ssh -N -L <private folder>/api:127.0.0.1:7341 homebox` itself (argument list, no shell) when given
    `--server homebox` or `WTTR_SERVER=homebox`, and closes it on exit. Nothing new is
    exposed on the network; SSH keys already decide who gets in. The token is read once over
    that same SSH connection (`ssh homebox cat ~/.config/wttr/token`) and kept in

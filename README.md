@@ -344,7 +344,8 @@ WTTR_TOKEN=… wttr --remote http://127.0.0.1:7341   # or a URL you tunnel yours
 
 With an SSH host, wttr reads the API token over SSH and opens a tunnel (`ssh -L`) to the
 server's API, so nothing listens on the network and the token never crosses it in the
-clear. The server needs SSH access (on macOS: System Settings → General → Sharing → Remote
+clear. Your end of the tunnel is a unix socket in a private folder, out of reach of other
+users of your computer. The server needs SSH access (on macOS: System Settings → General → Sharing → Remote
 Login) and `wttr serve` running; `WTTR_REMOTE_PORT` if its API is not on 7341.
 
 It is the same board as on the server itself, which talks to its own API the same way:

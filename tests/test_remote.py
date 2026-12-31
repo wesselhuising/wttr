@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -10,7 +13,16 @@ import pytest
 from wttr import api
 from wttr.agentcron import Client, Job, JobsResult, LogResult, Run
 from wttr.app import Controller
-from wttr.remote import Http, RemoteClient, RemoteError, RemoteStore, connect, local_only
+from wttr.remote import (
+    MAX_SOCKET,
+    Http,
+    RemoteClient,
+    RemoteError,
+    RemoteStore,
+    _private_dir,
+    connect,
+    local_only,
+)
 from wttr.storage import Store
 
 from helpers import Clock, FakeClient, InlineExecutor
@@ -141,6 +153,88 @@ def test_connect_needs_a_token_for_urls() -> None:
     assert conn.http.base == "http://server:7341" and conn.tunnel is None
     with pytest.raises(RemoteError, match="not an SSH host"):
         connect("-oProxyCommand=evil", env={})
+
+
+FAKE_SSH = """#!{python}
+import os, socket, sys, threading, time
+if "-N" not in sys.argv:
+    print("tok")
+    sys.exit(0)
+path, host, port = sys.argv[sys.argv.index("-L") + 1].rsplit(":", 2)
+with open(os.environ["FAKE_SSH_LOG"], "w") as f:
+    f.write(path)
+time.sleep(0.3)  # logging in: nothing is bound yet
+if os.environ.get("FAKE_SSH_FAILS"):
+    sys.exit(255)
+listener = socket.socket(socket.AF_UNIX)
+listener.bind(path)
+listener.listen()
+
+def copy(a, b):
+    while True:
+        data = a.recv(65536)
+        if not data:
+            break
+        b.sendall(data)
+    b.shutdown(socket.SHUT_WR)
+
+while True:
+    near, _ = listener.accept()
+    far = socket.create_connection((host, int(port)))
+    for pair in ((near, far), (far, near)):
+        threading.Thread(target=copy, args=pair, daemon=True).start()
+"""
+
+
+@pytest.fixture
+def ssh_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fake ssh first on the PATH; it writes the local end of its tunnel to this file."""
+    script = tmp_path / "bin" / "ssh"
+    script.parent.mkdir()
+    script.write_text(FAKE_SSH.replace("{python}", sys.executable))
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_SSH_LOG", str(tmp_path / "ssh.log"))
+    return tmp_path / "ssh.log"
+
+
+def test_the_tunnel_is_a_socket_in_a_private_folder(
+    server: tuple[Http, FakeClient, Path], ssh_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")  # must not get the token
+    port = server[0].base.rsplit(":", 1)[1]
+    conn = connect("homebox", env={"WTTR_REMOTE_PORT": port})
+    try:
+        sock = Path(ssh_log.read_text())
+        assert stat.S_ISSOCK(sock.stat().st_mode)
+        assert stat.S_IMODE(sock.parent.stat().st_mode) == 0o700
+        assert [t.title for t in RemoteStore(conn.http).tasks()] == ["newer", "older"]
+        assert RemoteStore(conn.http).add("over the tunnel").created
+    finally:
+        conn.close()
+    assert not sock.parent.exists()
+    assert conn.tunnel is not None and conn.tunnel.poll() is not None
+
+
+def test_a_tunnel_that_fails_leaves_nothing(ssh_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_SSH_FAILS", "1")
+    with pytest.raises(RemoteError, match="could not open a tunnel"):
+        connect("homebox", env={})
+    local_end = ssh_log.read_text()
+    assert local_end.startswith("/")  # a path: there is no port another user could take
+    assert not Path(local_end).parent.exists()
+
+
+def test_the_socket_path_stays_short(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    deep = tmp_path / ("d" * 100)
+    deep.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(deep))
+    folder = Path(_private_dir())
+    try:
+        assert len(str(folder)) < MAX_SOCKET and stat.S_IMODE(folder.stat().st_mode) == 0o700
+        assert list(deep.iterdir()) == []
+    finally:
+        folder.rmdir()
 
 
 def test_local_uses_this_machines_api_only_while_the_service_runs(tmp_path: Path) -> None:
