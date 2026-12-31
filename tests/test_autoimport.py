@@ -303,3 +303,16 @@ def test_joined_rules_are_refused() -> None:
     assert "more than one rule" in rule_problem("Bash(npm test) Read(~/.ssh/**)")
     assert rule_problem("Bash(npm run build)") == ""
     assert rule_problem("Bash(git log --format=(%h))") == ""  # brackets inside one rule
+
+
+def test_the_log_summary_stays_short() -> None:
+    rules = ", ".join(f'"--allowedTools", "Bash(tool{i} *)"' for i in range(40))
+    old = f'runner = "claude"\nargs = [{rules}]\n'
+    new = (
+        'runner = "command"\nargs = []\n'
+        f'command = ["wttr", "session", "run", "shop-a", "claude", "--", "claude", {rules}]\n'
+    )
+    text = autoimport.summary(FileChange(Path("/j/shop-a.toml"), old, new))
+    assert text.startswith("shop-a: ") and len(text) < 120 and "ongoing session" in text
+    wider = old.replace("tool0", "rm")
+    assert len(autoimport.summary(FileChange(Path("/j/shop-a.toml"), old, wider))) < 120
