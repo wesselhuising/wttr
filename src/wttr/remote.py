@@ -20,8 +20,8 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
-from typing import Any, TypeVar
-from urllib.parse import quote, urlencode
+from typing import IO, Any, TypeVar
+from urllib.parse import quote, urlencode, urlsplit
 
 from .agentcron import (
     ActionResult,
@@ -45,6 +45,7 @@ from .storage import (
 )
 
 TIMEOUT = 15
+MAX_ANSWER = 64 * 1024 * 1024  # far above the longest run log (agentcron.MAX_OUTPUT)
 T = TypeVar("T")
 
 
@@ -59,6 +60,14 @@ def _make(cls: type[T], data: Mapping[str, Any]) -> T:
     return cls(**kept)
 
 
+def read_json(resp: IO[bytes]) -> Any:
+    """The JSON of an answer; ValueError when it is not JSON or longer than MAX_ANSWER."""
+    data = resp.read(MAX_ANSWER + 1)
+    if len(data) > MAX_ANSWER:
+        raise ValueError("the answer is too large")
+    return json.loads(data or b"null")
+
+
 class Http:
     def __init__(self, base: str, token: str) -> None:
         self.base, self._token = base.rstrip("/"), token
@@ -71,10 +80,10 @@ class Http:
             req.add_header("Content-Type", "application/json")
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 - http(s) only
-                return json.loads(resp.read() or b"null")
+                return read_json(resp)
         except urllib.error.HTTPError as err:
             try:
-                message = json.loads(err.read()).get("error", "")
+                message = read_json(err).get("error", "")
             except (ValueError, AttributeError):
                 message = ""
             raise RemoteError(message or f"HTTP {err.code}") from None
@@ -263,6 +272,14 @@ LOCAL_ONLY = "not over --remote: run wttr on the server for this (it starts an a
 def local_only(*_: Any, **__: Any) -> Proposal:
     """Stands in for the board's agent-CLI drafts (e, runner set-up) on a remote board."""
     return Proposal("", "", error=LOCAL_ONLY)
+
+
+def greeting(target: str) -> str:
+    """The board's first message, with a warning when the token crosses a network in the clear."""
+    url = urlsplit(target)
+    if url.scheme == "http" and url.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return f"Plain http: others on the network can read your token (unless a VPN). {target}"
+    return f"Connected to {target}"
 
 
 # -- connecting -----------------------------------------------------------------------------

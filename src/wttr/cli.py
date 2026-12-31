@@ -623,7 +623,7 @@ def open_remote(target: str) -> int:
 
     from .agentcron import Client
     from .app import Controller
-    from .remote import RemoteClient, RemoteError, RemoteStore, connect, local_only
+    from .remote import RemoteClient, RemoteError, RemoteStore, connect, greeting, local_only
     from .ui import run
 
     try:
@@ -640,7 +640,7 @@ def open_remote(target: str) -> int:
             drafter=local_only,
             repairer=local_only,
         )
-        controller.board.message = f"Connected to {conn.label}"
+        controller.board.message = greeting(conn.label)
         run(controller)
     finally:
         conn.close()
