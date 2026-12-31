@@ -140,13 +140,18 @@ def test_a_new_rule_waits_for_the_owner(world: Any) -> None:
     assert 'schedule = "0 9 * * *"' in job_file(world)
     [ticket] = tickets(world)
     assert ticket.title == autoimport.HELD_TITLE and ticket.seen == 1
-    assert "Bash(rm *)" in ticket.body and "wttr import --main" in ticket.body
+    assert "Now allowed: Bash(rm *)" in ticket.body and "wttr import --main" in ticket.body
     assert "by Tester: more rights" in ticket.body
+    assert "schedule:" in ticket.body and '"0 9 * * *" → "0 10 * * *"' in ticket.body
+    assert "--allowedTools" not in ticket.body  # words, not the job file
     # The owner looks and imports exactly main's file.
     manifest, _ = autoimport.main_manifest(repo, fetch=False)
     run_import(repo, check=False, client=cast(Client, client), env=env, ask=lambda _: "y",
                out=io.StringIO(), home=world[0], manifest=manifest)  # fmt: skip
     assert "Bash(rm *)" in job_file(world)
+    a.round()  # nothing waits any more: the ticket closes itself
+    [ticket] = tickets(world)
+    assert ticket.status == "done"
 
 
 def test_a_new_schedule_within_the_rules_is_imported_and_a_wider_one_waits(world: Any) -> None:
@@ -159,7 +164,7 @@ def test_a_new_schedule_within_the_rules_is_imported_and_a_wider_one_waits(world
     assert 'schedule = "0 12 * * *"' in job_file(world, "shop-b")
     assert not (world[0] / "cfg" / "agentcron" / "jobs" / "shop-c.toml").exists()
     [ticket] = tickets(world)
-    assert "shop-c: a new job with new rules: Bash(curl *)" in ticket.body
+    assert "## shop-c" in ticket.body and "a new job with new rules: Bash(curl *)" in ticket.body
 
 
 def test_nothing_while_a_run_is_going_and_off_means_off(world: Any) -> None:
@@ -232,3 +237,19 @@ def test_the_setting_is_kept_on_this_machine(tmp_path: Path) -> None:
     assert autoimport.mode("shop", env) == "off" and autoimport.mode("blog", env) == "harmless"
     with pytest.raises(ValueError):
         autoimport.set_mode("shop", "yolo", env)
+
+
+def test_explain_says_what_a_rule_change_means() -> None:
+    old = (
+        'schedule = "0 9 * * *"\nprompt = "Check.\\nFile tickets."\n'
+        'args = ["--allowedTools", "Bash(wttr add *)", '
+        '"--disallowedTools", "Bash(wttr add * --todo*)"]\n'
+    )
+    new = old.replace(', "--disallowedTools", "Bash(wttr add * --todo*)"', "").replace(
+        "File tickets.", "File tickets; severe ones go to To do."
+    )
+    lines = autoimport.explain(FileChange(Path("/j/shop-security.toml"), old, new))
+    assert lines[0] == "No longer blocked: Bash(wttr add * --todo*)"
+    assert "may now put tickets straight into To do" in lines[1]
+    assert "  -File tickets." in lines and "  +File tickets; severe ones go to To do." in lines
+    assert "  -Check." not in lines  # only the changed lines of the prompt

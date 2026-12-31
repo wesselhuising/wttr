@@ -18,6 +18,7 @@ runs, so a job file never changes in the middle of a run.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
@@ -137,6 +138,79 @@ def why_not(change: FileChange, existing: list[str]) -> str:
         if set(_flags(args, flag)) - set().union(*(_flags(a, flag) for a in known)):
             return f"a new job with another {flag.lstrip('-')}"
     return ""
+
+
+# What a rule means, for the owner reading a held change: (pattern in the rule, plain words).
+MEANINGS = (
+    ("--todo", "put tickets straight into To do, where the ticket runner starts on them"),
+    ("git push", "push to the repository"),
+    ("gh pr merge", "merge pull requests"),
+    ("WebFetch", "read web pages"),
+    ("mcp__", "use an MCP server"),
+)
+
+
+def _meaning(rule: str) -> str:
+    return next((words for pattern, words in MEANINGS if pattern in rule), "")
+
+
+def _prompt(raw: str | None) -> list[str]:
+    try:
+        value = json.loads(raw) if raw else ""
+    except ValueError:
+        value = raw or ""
+    return value.splitlines() if isinstance(value, str) else []
+
+
+def explain(change: FileChange) -> list[str]:
+    """What a change to a job file does, in words: rules allowed or blocked, other settings,
+    and the prompt's changed lines only. No whole files: a one-rule change must stand out."""
+    new = fields(change.new)
+    if not change.old:
+        args = _args(new.get("args", "")) or []
+        rules = _flags(args, "--allowedTools")
+        head = [f"A new job, {new.get('schedule', '-')}, allowed to run:"]
+        return head + [f"  {rule}" for rule in rules]
+    old = fields(change.old)
+    lines: list[str] = []
+    before, after = _args(old.get("args", "")) or [], _args(new.get("args", "")) or []
+    for flag, gained, lost in (
+        ("--allowedTools", "Now allowed", "No longer allowed"),
+        ("--disallowedTools", "Now blocked", "No longer blocked"),
+    ):
+        had, has = set(_flags(before, flag)), set(_flags(after, flag))
+        for title, changed in ((gained, has - had), (lost, had - has)):
+            for rule in sorted(changed):
+                lines.append(f"{title}: {rule}")
+                words = _meaning(rule)
+                if words:
+                    verb = (
+                        "may now"
+                        if title in ("Now allowed", "No longer blocked")
+                        else "may no longer"
+                    )
+                    lines.append(f"  so it {verb} {words}")
+    for flag in ("--permission-mode", "--mcp-config"):
+        old_values, new_values = _flags(before, flag), _flags(after, flag)
+        if old_values != new_values:
+            shown = f"{', '.join(old_values) or '-'} → {', '.join(new_values) or '-'}"
+            lines.append(f"{flag.lstrip('-')}: {shown}")
+    for key in sorted(set(old) | set(new)):
+        if key in ("args", "prompt") or old.get(key) == new.get(key):
+            continue
+        lines.append(f"{key}: {old.get(key, '-')} → {new.get(key, '-')}")
+    if old.get("prompt") != new.get("prompt"):
+        diff = [
+            line for line in difflib.unified_diff(
+                _prompt(old.get("prompt")), _prompt(new.get("prompt")), lineterm="", n=0
+            )
+            if line[:1] in "+-" and not line.startswith(("+++", "---"))
+        ]  # fmt: skip
+        lines.append("Its instructions (prompt) change:")
+        lines += [f"  {line}" for line in diff[:40]]
+        if len(diff) > 40:
+            lines.append(f"  … and {len(diff) - 40} more changed lines")
+    return lines
 
 
 def summary(change: FileChange) -> str:
@@ -275,14 +349,39 @@ class AutoImport:
             self.say(f"imported {project} ({commit}): {done}")
         self._switches(project, p.result.leftover, [c.path.stem for c in p.result.changes]
                        + p.result.unchanged, jobs)  # fmt: skip
+        if not held:
+            self._settled(project)
         if held:
             key = hashlib.sha256("".join(c.new for c, _ in held).encode()).hexdigest()
-            lines = [f"Commit {commit} changed {FILE} on main in ways that need your OK:", ""]
+            lines = [
+                f"{FILE} changed on main ({commit}). Part of it changes what a job may do, so",
+                "wttr serve did not import that by itself. The jobs keep running as they were.",
+                "",
+            ]
             for change, reason in held:
-                lines += [f"{change.path.stem}: {reason}", *change.diff[:60], ""]
-            lines += ["Look at it, then import exactly this:", f"  wttr import --main {repo}"]
+                lines += [f"## {change.path.stem}", "", f"Why it waits: {reason}", ""]
+                lines += [*explain(change), ""]
+            lines += [
+                "## What you can do",
+                "",
+                f"- Fine with it: import exactly what is on main with  wttr import --main {repo}",
+                "- Not fine: change wttr.json on main; the next change asks again. Close this",
+                "  ticket meanwhile.",
+            ]
             self._file(project, HELD_TITLE, "\n".join(lines), key)
             self.say(f"auto-import {project}: {len(held)} change(s) wait for you on the board")
+
+    def _settled(self, project: str) -> None:
+        """Nothing waits any more (imported by hand, or changed back): close the old ticket."""
+        self._held.pop(project + HELD_TITLE, None)
+        with Store(self.db) as store:
+            for task in store.tasks():
+                if task.project == project and task.title == HELD_TITLE and task.status != "done":
+                    store.comment(
+                        task.id, "Nothing waits any more: the jobs match main.", author=AUTHOR
+                    )
+                    store.move(task.id, "done")
+                    self.say(f"auto-import {project}: nothing waits any more, closed #{task.id}")
 
     def _switches(self, project: str, off: list[str], wanted: list[str], jobs: JobsResult) -> None:
         paused = self._paused()
