@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -195,7 +196,8 @@ def test_r_reloads_everything(store: Store) -> None:
 def test_tick_reloads_tickets_and_jobs(store: Store) -> None:
     clock, client = Clock(), FakeClient()
     c = make(store, client, clock=clock)
-    store.add("arrived later")
+    with Store(store.path) as run:  # a run filing a ticket: another connection
+        run.add("arrived later")
     c.tick()
     assert "arrived later" not in [t.title for t in c.board.tasks]
     clock.t += RELOAD_EVERY
@@ -205,6 +207,100 @@ def test_tick_reloads_tickets_and_jobs(store: Store) -> None:
     clock.t += JOBS_EVERY
     c.tick()
     assert client.calls == ["ls"]
+
+
+class CountingStore(Store):
+    """Counts full reads of the ticket table."""
+
+    reads = 0
+
+    def __enter__(self) -> CountingStore:
+        return self
+
+    def tasks(self, **kw: Any) -> list[Any]:
+        self.reads += 1
+        return super().tasks(**kw)
+
+
+def test_idle_ticks_do_not_read_every_ticket(tmp_path: Path) -> None:
+    clock = Clock()
+    with CountingStore(tmp_path / "board.db") as store:
+        store.add("one")
+        c = make(store, clock=clock)
+        assert store.reads == 1
+        for _ in range(40):  # 200 s without a change anywhere
+            clock.t += RELOAD_EVERY
+            c.tick()
+        assert store.reads == 1
+        with Store(store.path) as run:  # another process commits: the next reload sees it
+            run.add("from a run")
+        clock.t += RELOAD_EVERY - 0.1
+        c.tick()
+        assert store.reads == 1
+        clock.t += 0.1
+        c.tick()
+        assert store.reads == 2 and "from a run" in [t.title for t in c.board.tasks]
+        clock.t += RELOAD_EVERY
+        c.tick()
+        assert store.reads == 2
+
+
+def test_a_write_during_a_reload_is_not_missed(tmp_path: Path) -> None:
+    clock = Clock()
+    with CountingStore(tmp_path / "board.db") as store, Store(store.path) as run:
+        c = make(store, clock=clock)
+        tasks = store.tasks
+
+        def write_meanwhile(**kw: Any) -> list[Any]:
+            found = tasks(**kw)  # the board has read; then a run commits before it is done
+            run.add("landed mid-reload")
+            return found
+
+        store.tasks = write_meanwhile  # type: ignore[method-assign]
+        clock.t += RELOAD_EVERY
+        c.reload()
+        store.tasks = tasks  # type: ignore[method-assign]
+        assert "landed mid-reload" not in [t.title for t in c.board.tasks]
+        clock.t += RELOAD_EVERY
+        c.tick()
+        assert "landed mid-reload" in [t.title for t in c.board.tasks]
+
+
+def test_the_boards_own_writes_still_show(tmp_path: Path) -> None:
+    clock = Clock()
+    with CountingStore(tmp_path / "board.db") as store:
+        store.add("one")
+        c = make(store, clock=clock)
+        for key in ["n", *"mine", "enter"]:
+            c.handle(key)
+        assert "mine" in [t.title for t in c.board.tasks]
+        c.handle("L")  # own commits leave data_version alone: the action reloads itself
+        assert [t.title for t in c.board.column(1)] == ["mine"]
+        reads = store.reads
+        clock.t += RELOAD_EVERY
+        c.tick()
+        assert store.reads == reads
+
+
+def test_dates_move_on_without_a_reload(store: Store) -> None:
+    clock = Clock()
+    now = [NOW]
+    c = Controller(
+        store,
+        cast(Client, FakeClient()),
+        executor=InlineExecutor(),
+        clock=clock,
+        now=lambda: now[0],
+        service=lambda: True,  # wttr serve wakes Later tickets; here nothing is written
+    )
+    store.comment(1, "tomorrow", until="2026-12-29")  # parked in Later
+    c.reload()
+    assert c.board.hidden(0) == 1 and c.board.today == "2026-12-28"
+    now[0] = NOW + dt.timedelta(days=1)  # midnight passes, nothing is written
+    clock.t += RELOAD_EVERY
+    c.tick()
+    assert c.board.today == "2026-12-29" and c.board.hidden(0) == 0
+    assert c.board.done_since.startswith("2026-12-22")
 
 
 def test_q_quits(store: Store) -> None:

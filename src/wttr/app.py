@@ -287,6 +287,7 @@ class Controller:
         self._jobs: Future[JobsResult] | None = None
         self._pending: list[tuple[Future[Any], Callable[[Any], None]]] = []
         self._reloaded = self._jobs_at = self._history_at = clock()
+        self._version: int | None = None  # the store's data_version the board shows
         self._history_out = False
         self._live_at, self._live_out = clock(), False
         self._editor = editor
@@ -446,17 +447,37 @@ class Controller:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def reload(self, select_id: int | None = None) -> None:
+        """Read every ticket again. The board's own writes call this; tick() calls it only
+        when another connection (runs, wttr serve) has committed since."""
         self._reloaded = self._clock()
         try:
+            # Read the version first: a commit landing during the read just reloads again.
+            version = self.store.data_version()
             tasks, counts = self.store.tasks(), self.store.comment_counts()
         except StoreError as exc:  # a remote board that lost its server: keep what it shows
             self.board.message = f"Tickets unavailable: {exc}"
             return
+        self._version = version
+        self._dates()
+        self.board.set_tasks(tasks, select_id)
+        self.board.comment_counts = counts
+
+    def _dates(self) -> None:
+        """Later and old Done fold by date: keep them right past midnight without a reload."""
         now = self._now()
         self.board.today = tidy.today(now.astimezone())
         self.board.done_since = tidy.done_cutoff(done_days(), now)
-        self.board.set_tasks(tasks, select_id)
-        self.board.comment_counts = counts
+
+    def _reload_if_changed(self) -> None:
+        try:
+            changed = self.store.data_version() != self._version
+        except StoreError:
+            changed = True  # let reload() say what is wrong
+        if changed:
+            self.reload()
+        else:
+            self._reloaded = self._clock()
+            self._dates()
 
     def request_jobs(self, force: bool = False) -> None:
         """Ask agentcron for the schedules; force asks again even if a request is out."""
@@ -470,7 +491,7 @@ class Controller:
         """Call regularly: reload tickets and schedules when they are due, collect results."""
         now = self._clock()
         if now - self._reloaded >= RELOAD_EVERY:
-            self.reload()
+            self._reload_if_changed()
         if now - self._jobs_at >= self._jobs_interval():
             self.request_jobs()
         if (

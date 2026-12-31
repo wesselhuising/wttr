@@ -88,6 +88,12 @@ class RemoteStore:
 
     def __init__(self, http: Http) -> None:
         self.http = http
+        self._version = 0
+
+    def data_version(self) -> int:
+        """The API has no change counter: a new value on every call, so the board reloads."""
+        self._version += 1
+        return self._version
 
     def tasks(
         self, *, status: str | None = None, job: str | None = None, project: str | None = None

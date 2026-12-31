@@ -9,7 +9,7 @@ import pytest
 
 from wttr import api
 from wttr.agentcron import Client, Job, JobsResult, LogResult, Run
-from wttr.app import Controller
+from wttr.app import RELOAD_EVERY, Controller
 from wttr.remote import Http, RemoteClient, RemoteError, RemoteStore, connect, local_only
 from wttr.storage import Store
 
@@ -123,6 +123,17 @@ def test_the_board_works_over_the_api(server: tuple[Http, FakeClient, Path]) -> 
     with Store(db) as local:
         task = local.get(2)
         assert task is not None and task.status == "todo" and task.agent == "queued"
+
+
+def test_a_remote_board_reloads_every_time(server: tuple[Http, FakeClient, Path]) -> None:
+    http, _, db = server
+    c = board(http)
+    with Store(db) as local:  # the API has no change counter: every periodic reload reads
+        local.add("filed on the server")
+    clock = cast(Clock, c._clock)
+    clock.t += RELOAD_EVERY
+    c.tick()
+    assert "filed on the server" in [t.title for t in c.board.tasks]
 
 
 def test_a_board_that_loses_its_server_keeps_running(server: tuple[Http, FakeClient, Path]) -> None:
