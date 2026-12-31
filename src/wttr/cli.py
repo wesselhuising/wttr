@@ -138,7 +138,13 @@ def build_parser() -> argparse.ArgumentParser:
         "from the owner and the project's wttr.json allows it)",
     )
 
-    ls = sub.add_parser("list", help="list tasks")
+    ls = sub.add_parser(
+        "list",
+        help="list tasks",
+        description="Tickets parked in Later and Done tickets older than WTTR_DONE_DAYS "
+        "(default 7) are left out, as on the board; --all lists them too.",
+    )
+    ls.add_argument("--all", action="store_true", help="also Later and older Done tickets")
     ls.add_argument("--status", type=_status, help=f"one of: {', '.join(STATUSES)}")
     ls.add_argument("--job", help="only tasks from this schedule")
     ls.add_argument("--project", help="only tasks from this project")
@@ -157,15 +163,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     comment = sub.add_parser(
         "comment",
-        help="add a comment to a task (--done or --ask to hand it back)",
+        help="add a comment to a task (--done, --ask or --until to hand it back)",
         description="Add a comment. Inside an agentcron run it is signed with the schedule's "
-        "name. --done moves the task to Done; --ask moves it back to Inbox marked 'needs you'.",
+        "name. --done moves the task to Done; --ask moves it back to Inbox marked 'needs you'; "
+        "--until parks it in Later till that day, when it goes back to To do by itself. "
+        "Your own comment (outside a run, without these) decides like a reply on the board: "
+        "'done' closes the ticket, anything else hands a ticket waiting for you back to its "
+        "ticket runner.",
     )
     comment.add_argument("id", type=int)
     comment.add_argument("text")
     hand_back = comment.add_mutually_exclusive_group()
     hand_back.add_argument("--done", action="store_true", help="the work is finished")
     hand_back.add_argument("--ask", action="store_true", help="the owner must answer first")
+    hand_back.add_argument(
+        "--until", metavar="YYYY-MM-DD", help="the rest waits for that day; nothing for the owner"
+    )
 
     start = sub.add_parser(
         "start", help="queue a task for its project's worker job (press S in the board)"
@@ -247,6 +260,13 @@ def _task_json(task: Task) -> dict[str, Any]:
 
 def cmd_list(args: argparse.Namespace, store: Store) -> int:
     tasks = store.tasks(status=args.status, job=args.job, project=args.project)
+    if not args.all:
+        from . import tidy
+        from .board import Board
+        from .paths import done_days
+
+        board = Board(today=tidy.today(), done_since=tidy.done_cutoff(done_days()), filter="")
+        tasks = [t for t in tasks if not board.folded(t)]
     order = {status: i for i, status in enumerate(STATUSES)}
     tasks.sort(key=lambda t: order[t.status])  # stable: newest first within a column
     if args.json:
@@ -296,6 +316,7 @@ def cmd_show(args: argparse.Namespace, store: Store) -> int:
     for label, value in (
         ("Status", STATUS_LABELS[task.status]),
         ("Agent", AGENT_LABELS.get(task.agent, "-")),
+        *([("Later", f"until {task.until}")] if task.until else []),
         ("Project", task.project or "-"),
         ("Schedule", task.job or "-"),
         ("Last run", task.run_id or "-"),
@@ -326,15 +347,24 @@ def cmd_move(args: argparse.Namespace, store: Store) -> int:
 def cmd_comment(args: argparse.Namespace, store: Store) -> int:
     author = os.environ.get("AGENTCRON_JOB", "") or OWNER
     run_id = os.environ.get("AGENTCRON_RUN_ID", "")
+    if author == OWNER and not run_id and not (args.done or args.ask or args.until):
+        task = store.reply(args.id, args.text)
+        what = {"done": "; closed it", "todo": "; handed it back to its ticket runner"}
+        _say(
+            f"Commented on #{task.id}{what.get(task.status, '') if task.agent != 'working' else ''}"
+        )
+        return 0
     status, agent = (
         ("done", "") if args.done else ("inbox", "waiting") if args.ask else (None, None)
     )
     task = store.comment(
-        args.id, args.text, author=author, run_id=run_id, status=status, agent=agent
-    )
+        args.id, args.text, author=author, run_id=run_id, status=status, agent=agent,
+        until=args.until,
+    )  # fmt: skip
     where = f"; moved to {STATUS_LABELS[task.status]}" if status else ""
     asked = " and marked 'needs you'" if args.ask else ""
-    _say(f"Commented on #{task.id}{where}{asked}")
+    later = f"; in Later until {task.until}" if task.until else ""
+    _say(f"Commented on #{task.id}{where}{asked}{later}")
     return 0
 
 

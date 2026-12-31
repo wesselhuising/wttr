@@ -90,6 +90,10 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE INDEX questions_by_state ON questions (state, id)",
     ),
+    (
+        # Later: a ticket parked until a date (YYYY-MM-DD), out of the Inbox till then.
+        "ALTER TABLE tasks ADD COLUMN until TEXT NOT NULL DEFAULT ''",
+    ),
 )
 AGENT_STATES = ("", "queued", "working", "waiting")
 AGENT_LABELS = {"queued": "queued", "working": "working", "waiting": "needs you"}
@@ -119,6 +123,7 @@ class Task:
     created_at: str
     updated_at: str
     agent: str = ""
+    until: str = ""
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
@@ -183,6 +188,25 @@ def parse_status(value: str) -> str:
     if key in STATUSES:
         return key
     raise ValueError(f"unknown status {value!r}; use one of: {', '.join(STATUSES)}")
+
+
+def parse_date(value: str) -> str:
+    """A day as YYYY-MM-DD."""
+    try:
+        return dt.date.fromisoformat(value.strip()).isoformat()
+    except ValueError:
+        raise StoreError(f"not a date like 2027-01-28: {clean_line(value)[:40]!r}") from None
+
+
+# A reply from the owner that is only one of these closes the ticket.
+CLOSE_WORDS = {
+    "done", "close", "closed", "close it", "fixed", "resolved", "solved", "ok done",
+    "all done", "klaar", "opgelost",
+}  # fmt: skip
+
+
+def closes(reply: str) -> bool:
+    return " ".join(reply.casefold().split()).strip(" .!") in CLOSE_WORDS
 
 
 def normalize_title(title: str) -> str:
@@ -355,9 +379,14 @@ class Store:
         run_id: str = "",
         status: str | None = None,
         agent: str | None = None,
+        until: str | None = None,
     ) -> Task:
-        """Add a comment, and optionally move the ticket or change who works on it."""
+        """Add a comment, and optionally move the ticket or change who works on it.
+
+        until parks it in Later till that day: Inbox, nobody working on it."""
         body = clean_text(body).strip()[:MAX_COMMENT]
+        if until is not None:
+            until, status, agent = parse_date(until), "inbox", ""
         if not body:
             raise StoreError("the comment is empty")
         if status is not None:
@@ -373,7 +402,42 @@ class Store:
                 (task_id, _name(author) or OWNER, body, _name(run_id), now),
             )
             self._set(task_id, status, agent, now)
+            if until is not None or status is not None:
+                # Parked, or moved on: a date set earlier no longer applies.
+                self._db.execute("UPDATE tasks SET until = ? WHERE id = ?", (until or "", task_id))
             return self._require(task_id)
+
+    def reply(self, task_id: int, body: str) -> Task:
+        """The owner's reply, which decides what happens next: "done" (or close, fixed, …)
+        closes the ticket; any other reply to a ticket waiting for them, or parked in Later,
+        hands it back to the project's ticket runner with that answer."""
+        task = self._require(task_id)
+        if closes(body):
+            return self.comment(task_id, body, status="done", agent="")
+        if task.project and task.status != "done" and (task.agent == "waiting" or task.until):
+            task = self.comment(task_id, body)
+            return self.start(task_id)
+        return self.comment(task_id, body)
+
+    def wake(self, today: str) -> list[Task]:
+        """Tickets whose Later date has come: back to the ticket runner (To do), or to the
+        Inbox when they have no project."""
+        woken: list[Task] = []
+        rows = self._db.execute(
+            "SELECT id FROM tasks WHERE until != '' AND until <= ? AND status != 'done'",
+            (today,),
+        ).fetchall()
+        for row in rows:
+            task = self._require(int(row["id"]))
+            note = f"Back from Later: {task.until} has come."
+            if task.project:
+                self.comment(task.id, f"{note} Queued for the ticket runner.", author="wttr",
+                             status="inbox")  # fmt: skip
+                task = self.start(task.id)
+            else:
+                task = self.comment(task.id, note, author="wttr", status="inbox")
+            woken.append(task)
+        return woken
 
     def start(self, task_id: int) -> Task:
         """Queue the ticket for its project's worker job: it moves to To do."""
@@ -382,6 +446,7 @@ class Store:
             if task.agent == "working":
                 raise StoreError(f"#{task_id} is already being worked on")
             self._set(task_id, "todo", "queued", self._clock())
+            self._db.execute("UPDATE tasks SET until = '' WHERE id = ?", (task_id,))
             return self._require(task_id)
 
     # -- questions to wttr ------------------------------------------------------------------
@@ -524,8 +589,9 @@ class Store:
             if task is None:
                 raise NotFoundError(f"no task #{task_id}")
             if task.status != status:
-                # Moving a ticket by hand takes it away from the worker.
+                # Moving a ticket by hand takes it away from the worker, and out of Later.
                 self._set(task_id, status, "", self._clock())
+                self._db.execute("UPDATE tasks SET until = '' WHERE id = ?", (task_id,))
             return self._require(task_id)
 
     def delete(self, task_id: int) -> bool:

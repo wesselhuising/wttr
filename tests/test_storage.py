@@ -179,6 +179,7 @@ def test_migrates_old_database_without_losing_tasks(tmp_path: Path) -> None:
         assert tasks["old one"].status == "todo"
         assert [x.run_id for x in s.sightings(tasks["old one"].id)] == ["r_old"]
         assert tasks["old one"].agent == "" and s.comments(tasks["old one"].id) == []
+        assert tasks["old one"].until == ""
         backup = s.backup_path
     assert backup is not None and backup.exists()
     old = sqlite3.connect(backup)

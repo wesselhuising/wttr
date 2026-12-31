@@ -100,7 +100,7 @@ ROUTES = (
           "move_ticket",
           body=("status",)),
     Route("DELETE", "/tickets/{id}", "Delete a ticket", "delete_ticket"),
-    Route("POST", "/tickets/{id}/comments", "Comment on a ticket as the owner", "comment",
+    Route("POST", "/tickets/{id}/comments", "Reply as the owner ('done' closes)", "comment",
           body=("body",)),
     Route("POST", "/tickets/{id}/start", "Put a ticket in To do and start its project's runner",
           "start_ticket"),
@@ -255,7 +255,7 @@ class Api:
         with self._store() as store:
             task_id = _id(r.params["id"])
             self._ticket(store, task_id)
-            store.comment(task_id, body)
+            store.reply(task_id, body)  # the owner's reply: "done" closes, others hand back
             return self._ticket(store, task_id)
 
     def _start(self, store: Store, task_id: int, run: bool = True) -> Any:

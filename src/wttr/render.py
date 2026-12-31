@@ -322,6 +322,8 @@ def _ticket_lines(
         if task.agent == "working" and now is not None:
             mark = SPINNER[int(now.timestamp() * 4) % len(SPINNER)]
         info += [(f"{mark} {AGENT_LABELS[task.agent]}", "warn"), (" · ", meta)]
+    if task.until and task.status != "done":
+        info += [(f"◷ later, {task.until}", "accent"), (" · ", meta)]
     if task.project:
         info += [(task.project, tag), (" · ", meta)]
     info.append((ticket_meta(task), meta))
@@ -335,6 +337,14 @@ def _ticket_lines(
     return [(f" {task.title}", "normal"), (seen, "dim")], [(" ", "normal"), *info]
 
 
+def _folded_note(board: Board, index: int) -> list[tuple[str, str]]:
+    hidden = board.hidden(index)
+    if not hidden:
+        return []
+    what = "later" if STATUSES[index] != "done" else "older"
+    return [(f"  +{hidden} {what}", "dim")]
+
+
 def _column_rows(
     board: Board, index: int, width: int, height: int, now: dt.datetime | None = None
 ) -> list[Row]:
@@ -346,6 +356,7 @@ def _column_rows(
             width,
             (f" {label} ", "active" if active else "heading"),
             (str(len(tickets)), "accent" if active else "dim"),
+            *_folded_note(board, index),
         )
     ]
     if height >= 6:

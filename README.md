@@ -172,7 +172,7 @@ only you can read and passes it to the runs.
 | `h/l`, `j/k` | column, ticket |
 | `H/L` | move a ticket; into To do starts an agent on it |
 | `enter` | the ticket: details, the conversation with the agent, who reported it |
-| `c` | comment on the ticket |
+| `c` | reply on the ticket: `done` (or close, fixed) closes it; anything else hands a ticket that waits for you back to its runner, with your answer |
 | `S` | start an agent on the ticket |
 | `n`, `x`, `u`, `/` | new ticket, delete, undo the delete, filter |
 | `tab` | the **Up next** box: the few schedules that run soonest (a failed one first, it needs you): `enter` details, `R` run now, `p` pause, `c` cancel a run, `o` last log |
@@ -182,6 +182,25 @@ only you can read and passes it to the runs.
 | `w` | **watch what is running now**: the agent's chat as it happens (with several runs going, pick one) |
 | `P` | one project at a time |
 | `?`, `q` | help, quit |
+
+### Tickets that tidy up after themselves
+
+- **Later.** A ticket runner whose work has to wait for a date (a measurement, a release)
+  parks the ticket: `wttr comment 31 "built on the 28th" --until 2027-01-28`. It leaves the
+  Inbox (the column title says `+1 later`), and on that day it goes back to To do and the
+  runner picks it up again. You can park one yourself the same way. Search `later` (`/`) to
+  see what is parked; moving a ticket by hand takes it out of Later.
+- **Your reply decides.** `done` closes a ticket; any other reply to one that waits for you
+  hands it back to its runner. The same goes for `wttr comment <id> "..."` from a terminal.
+- **Reports close themselves.** When a schedule that repeats its reports (the prompt asks
+  every schedule to) runs well three times without reporting a ticket again, wttr closes it
+  with a comment saying why. Not tickets you commented on, that wait for you, are parked or
+  being worked on. `H` moves one back. `WTTR_CLOSE_AFTER` sets the number; `0` turns it off.
+- **Done stays short.** Done shows the last 7 days (`+N older` in its title). Older tickets
+  stay in the database: `/` searches them and `wttr list --all` lists them.
+
+`wttr serve` does this every round; an open board does it too while `wttr serve` is not
+running.
 
 ### Ask wttr
 
@@ -487,6 +506,8 @@ only tickets you move to To do are ever worked on.
 | `WTTR_DB` | `$XDG_DATA_HOME/wttr/board.db`, else `~/.local/share/wttr/board.db` |
 | `WTTR_AGENTCRON` | `agentcron` on PATH |
 | `WTTR_COMMENTS` | newest first: a ticket's conversation starts with the latest message. Set to `oldest` to read it from the first message down. |
+| `WTTR_DONE_DAYS` | `7`: Done shows tickets closed in the last 7 days; older ones stay searchable with `/` and `wttr list --all`. `0` shows them all. |
+| `WTTR_CLOSE_AFTER` | `3`: a schedule's report closes after 3 good runs of that schedule that did not report it again. `0` never closes. |
 | `WTTR_CONFIRM` | off: wttr acts without asking. Set to `1` to answer y/N before a delete, a run, a cancel or starting a ticket in the board, and before `wttr init` and `wttr import` write anything. |
 
 agentcron strips `AGENTCRON_*` variables from runs, so wttr uses its own prefix. Before a
