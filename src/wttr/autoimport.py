@@ -264,6 +264,10 @@ def summary(change: FileChange) -> str:
             continue
         if key == "prompt":
             parts.append("prompt")
+        elif key in ("args", "command", "runner") and effective(old) == effective(new):
+            parts.append("ongoing session" if "session" in new.get("command", "") else key)
+        elif len(f"{old.get(key, '')}{new.get(key, '')}") > 120:
+            parts.append(key)  # argument lists: the job file has them, the log needs a word
         else:
             parts.append(f"{key} {old.get(key, '-')} → {new.get(key, '-')}")
     return f"{change.path.stem}: {', '.join(parts)}"
