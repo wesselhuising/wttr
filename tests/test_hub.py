@@ -105,6 +105,46 @@ def test_connect_saves_a_private_file(tmp_path: Path) -> None:
     assert hubsync.connected(env) == {"url": "https://hub.example", "token": "wttr_m_x"}
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost.evil.example",
+        "http://127.0.0.1.evil.example",
+        "http://127.0.0.1@evil.example",
+        "http://evil.example@127.0.0.1",
+        "http://127.0.0.1\\@evil.example",
+        "https://hub.example@evil.example",
+        "http://192.168.1.20:7350",
+        "https://",
+        "https:///sync",
+        "https://hub.exa mple",
+        "ftp://localhost",
+        "hub.example",
+    ],
+)
+def test_connect_refuses_addresses_that_only_look_safe(tmp_path: Path, url: str) -> None:
+    env = {"XDG_CONFIG_HOME": str(tmp_path)}
+    with pytest.raises(ValueError, match="use "):
+        hubsync.connect(url, "wttr_m_x", env)
+    assert hubsync.connected(env) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://hub.example",
+        "https://hub.example:8443/wttr",
+        "http://127.0.0.1:7350",
+        "http://localhost:7350",
+        "http://[::1]:7350",
+    ],
+)
+def test_connect_accepts_https_and_this_machine(tmp_path: Path, url: str) -> None:
+    env = {"XDG_CONFIG_HOME": str(tmp_path)}
+    hubsync.connect(url, "wttr_m_x", env)
+    assert hubsync.connected(env) == {"url": url, "token": "wttr_m_x"}
+
+
 def test_the_snapshot_has_no_logs(tmp_path: Path) -> None:
     with Store(tmp_path / "b.db") as s:
         t = s.add("fix", project="shop", job="shop-ci", run_id="r_1").task

@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, TextIO
+from urllib.parse import urlsplit
 
 from . import __version__
 from .agentcron import Client
@@ -37,9 +38,20 @@ def config_path(env: Mapping[str, str] | None = None) -> Path:
     return config_dir(env) / "hub.json"
 
 
-def connect(url: str, token: str, env: Mapping[str, str] | None = None) -> Path:
-    if not url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+def _check(url: str) -> None:
+    """https, or http to exactly this machine: http://localhost.evil.example is neither."""
+    parts = urlsplit(url)
+    this_machine = parts.hostname in ("127.0.0.1", "localhost", "::1")
+    if not parts.hostname or not (
+        parts.scheme == "https" or (parts.scheme == "http" and this_machine)
+    ):
         raise ValueError("use https:// (plain http only to this machine, for testing)")
+    if "@" in parts.netloc or "\\" in url or any(c.isspace() for c in url):
+        raise ValueError("use only the hub's address, without a user name or spaces")
+
+
+def connect(url: str, token: str, env: Mapping[str, str] | None = None) -> Path:
+    _check(url)
     if not token.startswith("wttr_m_"):
         raise ValueError("that is not a machine token: make one with wttr hub machine add")
     path = config_path(env)
