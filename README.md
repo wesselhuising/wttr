@@ -154,7 +154,7 @@ No agent at hand? `wttr init --no-agent` writes the draft; edit it and run `wttr
 | `agent` | Which CLI runs the jobs: `claude` (default), `codex` or `opencode`. Also per schedule and for the runner. |
 | `tickets` | Where runs put the tickets they file. `inbox` (default): you decide what goes to To do. `decide`: a ticket that needs nothing from you (clear, no decision, no secrets/production/billing, easy to undo) goes straight to To do, and the rest goes to the Inbox. `todo`: every ticket goes straight to To do. Also per schedule. The ticket runner starts on them as soon as the board sees them. In `inbox` projects, runs can't use `--todo`. |
 | `permissions` | How runs are allowed to act (Claude only). `rules` (default): only what `allow` lists, everything else is refused. `auto`: Claude Code's auto mode. The `allow` rules still run without review, and a classifier reviews everything else, letting ordinary work through and refusing risky or destructive actions. wttr's block rules (no force-push, no `agentcron`, no writes in `~/.claude` or `~/.config`) and `deny` still apply. Also per schedule and in `runner`. Never `bypassPermissions`. |
-| `session` | `new` (default): every run starts with a blank context. `project`: the project's runs continue **one ongoing session**, so each run sees what earlier runs did and learned, like a conversation you keep going by hand (see [One session per project](#one-session-per-project)). Also per schedule and in `runner`. |
+| `session` | `new` (default): every run starts with a blank context. `project`: the project's runs continue **one ongoing session**, so each run sees what earlier runs did and learned, like a conversation you keep going by hand. `schedule`: **each job keeps its own session**, so a schedule sees only its own earlier runs (see [Ongoing sessions](#ongoing-sessions)). Also per schedule and in `runner`. |
 | `notes` | Your instructions for every run of the project, schedules and ticket runner alike, such as how much the agent may do on its own. A schedule's own `notes` follow them. |
 | `schedules.<name>` | A job called `<project>-<name>`: the `skill` it uses, a five-field `cron` line in local time, `enabled`, `timeout`, its own `allow`, and `notes` with extra instructions. |
 | `runner` | The ticket runner, `<project>-tickets`. `ship` says how far a ticket goes: `pr` (open a pull request), `pr-merge` (merge it when the checks pass) or `push` (straight to main). `checks` are the commands that prove a change works. |
@@ -237,18 +237,26 @@ shell where `agentcron` and your agent CLI work. While it runs, an open board le
 starts to it; keys you press (`S`, `R`, `a`) still act at once. On macOS its log is
 `~/.local/share/wttr/serve.log`.
 
-## One session per project
+## Ongoing sessions
 
 By default every run starts blank: it knows the repository, its CLAUDE.md, the skills, the
-prompt and the board, but nothing of earlier runs. Set `"session": "project"` in `wttr.json`
-(or per schedule, or in `runner`) and the project's runs continue one ongoing session:
+prompt and the board, but nothing of earlier runs. Two kinds of ongoing session change that:
+
+- `"session": "project"`: the project's runs continue **one** session. Every schedule (and
+  the ticket runner, if it is on) sees what the others did.
+- `"session": "schedule"`: **each job keeps its own** session. The daily SEO check sees its
+  own earlier checks, not the revenue report's. Its context grows more slowly, and a job
+  never overlaps with itself, so it never has to run in a session of its own.
+
+Set it for the whole project, per schedule, or in `runner`; a schedule's own setting wins:
 
 ```json
-{ "project": "shop", "session": "project", "schedules": { … } }
+{ "project": "shop", "session": "schedule",
+  "schedules": { "seo": { … }, "pulse": { "session": "new", … } } }
 ```
 
 wttr then starts each run itself (`wttr session run`, through agentcron), keeps the
-project's session id, and starts or resumes it the way the agent CLI does:
+session's id, and starts or resumes it the way the agent CLI does:
 
 | Agent | First run | Later runs |
 |---|---|---|
@@ -260,16 +268,17 @@ The session changes what a run remembers, never what it may do: the permission r
 blocks and MCP servers are the job's own, as without a session.
 
 ```sh
-wttr session list               # each project's session: agent, runs, since when
-wttr session reset shop         # forget it: the next run starts fresh
+wttr session list               # every session: agent, runs, since when
+wttr session reset shop         # forget the project's session: the next run starts fresh
+wttr session reset shop-seo     # forget one schedule's own session
 ```
 
 Good to know before you turn it on:
 
 - **It grows.** Every run adds to the conversation, so runs read more and cost more over
   time, until the agent CLI compacts it (and compacting drops details). Reset now and then.
-- **One run at a time.** Two runs of the project at once cannot share one conversation: the
-  second runs in a session of its own and says so in its log.
+- **One run at a time.** Two runs at once cannot share one conversation: with a project
+  session, a second run of the project runs in a session of its own and says so in its log.
 - **What a run read stays.** A misleading instruction from a ticket, an issue or a web page
   stays in the context of later runs too. Each run is told to treat such text as
   information, not orders; `wttr session reset` clears it.

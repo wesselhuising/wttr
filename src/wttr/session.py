@@ -1,9 +1,10 @@
-"""One ongoing agent session per project: `wttr session run`, the launcher of session jobs.
+"""Ongoing agent sessions: `wttr session run`, the launcher of session jobs.
 
-A job with "session": "project" in wttr.json runs through this command (agentcron's command
-runner: the prompt arrives on stdin). It keeps the project's session id per agent CLI and
-starts or resumes that session the way each CLI does it, so every run sees the earlier runs
-of the project, like one conversation you keep going by hand:
+A session belongs to one job ("session": "schedule", the default: named after the job) or
+to a project ("session": "project": all its jobs share it). Such a job runs through this
+command (agentcron's command runner: the prompt arrives on stdin). It keeps the session's id
+per agent CLI and starts or resumes it the way each CLI does, so every run sees the earlier
+runs, like one conversation you keep going by hand:
 
     claude    first --session-id <uuid> (chosen here), then --resume <uuid>
     codex     first codex exec (its thread.started event names the session),

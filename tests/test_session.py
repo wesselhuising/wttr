@@ -149,3 +149,19 @@ def test_manifest_session_project_runs_jobs_through_wttr_session(tmp_path: Path)
     assert by["shop-tickets"].runner == "claude"
     with pytest.raises(manifest.ManifestError):
         manifest.specs({**data, "session": "forever"}, tmp_path)
+
+
+def test_manifest_session_schedule_gives_each_job_its_own(tmp_path: Path) -> None:
+    data = {
+        "version": 1,
+        "project": "shop",
+        "session": "schedule",
+        "schedules": {"lint": {"cron": "0 9 * * *"}, "seo": {"cron": "0 10 * * *"}},
+        "runner": {"session": "project"},
+    }
+    _, jobs, _ = manifest.specs(data, tmp_path)
+    by = {job.name: job for job in jobs}
+    assert by["shop-lint"].command[3] == "shop-lint" and by["shop-seo"].command[3] == "shop-seo"
+    assert "this schedule's own session" in by["shop-lint"].prompt
+    assert by["shop-tickets"].command[3] == "shop"  # the runner joins the project's
+    assert "the project's shared session" in by["shop-tickets"].prompt
