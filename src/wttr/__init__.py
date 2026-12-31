@@ -1,3 +1,3 @@
 """A terminal kanban board for work found by scheduled agentcron runs."""
 
-__version__ = "0.10.1"
+__version__ = "0.11.0"
