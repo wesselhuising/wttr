@@ -118,8 +118,10 @@ ROUTES = (
     Route("POST", "/schedules/{name}/pause", "Pause a schedule", "pause_schedule"),
     Route("POST", "/schedules/{name}/resume", "Resume a schedule", "resume_schedule"),
     Route("GET", "/runs", "Runs, newest first", "runs", query=("job", "limit")),
-    Route("GET", "/runs/{id}/log", "A run's log, and readable sections when it is stream-json",
-          "run_log"),
+    Route("GET", "/runs/{id}/log",
+          "A run's log, and readable sections when it is stream-json; with since=<offset>, "
+          "only the whole lines after it (text, partial, offset, restart, cut)",
+          "run_log", query=("since",)),
     Route("POST", "/runs/{id}/cancel", "Cancel a run", "cancel_run"),
     Route("GET", "/questions", "Questions asked to wttr and their answers", "questions"),
     Route("POST", "/questions", "Ask wttr something; wttr-ask answers it", "ask",
@@ -362,16 +364,27 @@ class Api:
 
     def run_log(self, r: Request) -> Any:
         run_id = _run_id(r.params["id"])
+        since = r.query.get("since")
+        if since is not None:
+            # Following a live log: only what it gained. Nothing is kept per client, and
+            # no transcript or job list is made: the board has both.
+            if not since.isdigit() or len(since) > 12:
+                raise ApiError(HTTPStatus.BAD_REQUEST, "since: a character offset")
+            tail = self.client.log_tail(run_id, int(since))
+            if tail.error:
+                raise ApiError(HTTPStatus.NOT_FOUND, tail.error)
+            return {"id": run_id, **asdict(tail)}
         log = self.client.logs(run_id)
         if log.error:
             raise ApiError(HTTPStatus.NOT_FOUND, log.error)
         jobs = self.client.list_jobs()
         live = jobs.run(run_id) is not None
-        sections = transcript(log.text, live)
+        sections = transcript(log.text, live, log.cut)
         return {
             "id": run_id,
             "live": live,
             "text": log.text,
+            "cut": log.cut,
             "sections": [asdict(s) for s in sections] if sections else None,
         }
 

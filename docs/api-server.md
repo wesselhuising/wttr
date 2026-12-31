@@ -54,7 +54,7 @@ any terminal) talks to it over the API. See "Remote use" below.
 | POST | `/schedules/{name}/run` | `agentcron run <name>` |
 | POST | `/schedules/{name}/pause`, `/resume` | pause / resume |
 | GET | `/runs?job=` | `agentcron runs --json` |
-| GET | `/runs/{id}/log` | `agentcron logs`, parsed by `transcript.py` when it is stream-json |
+| GET | `/runs/{id}/log` | `agentcron logs`, parsed by `transcript.py` when it is stream-json; `?since=<offset>`: only the whole lines after it |
 | POST | `/runs/{id}/cancel` | `agentcron cancel` |
 | POST | `/hooks/{name}` | webhook: start the job this hook is bound to |
 
@@ -103,9 +103,11 @@ What remote use changes in the design:
 
 - **Everything goes through the API, no fallback.** A remote TUI has no local database or
   agentcron, so when the server does not answer it says so and shows nothing stale.
-- **Live output streams.** `GET /runs/{id}/log?after=<byte offset>` returns only new output,
-  and `GET /runs/{id}/events` streams it (server-sent events) so the transcript updates as
-  Claude works, the same as the local live view, without re-fetching the whole log.
+- **Live output comes in pieces.** `GET /runs/{id}/log?since=<offset>` returns only the whole
+  lines after the offset (`text`), the line still being written (`partial`) and the offset to
+  ask from next. The offset counts characters of agentcron's output, so the server keeps
+  nothing per client; the board parses and lays out only the new lines, the same as the
+  local live view. A log longer than 2 MB keeps its end (`cut`), where the answer is.
 - **Work that touches files runs on the server.** Changing a schedule with `e`, drafting a
   ticket runner, and Claude's replies to comments all run there, where the job files, skills
   and repositories are. The TUI only sends the request and shows the diff it gets back;

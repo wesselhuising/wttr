@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from wttr.agentcron import Client, parse_jobs, parse_show
+from wttr.agentcron import MAX_OUTPUT, Client, parse_jobs, parse_show, tail_of
 
 # Captured from `agentcron ls --json` on agentcron v0.1.0.
 REAL_LS = (
@@ -122,6 +122,59 @@ def test_logs_fall_back_to_stderr() -> None:
     run = Run()
     assert client(run).logs("r1").text == "from stderr"
     assert run.calls[1] == ["/bin/agentcron", "logs", "--stderr", "r1"]
+
+
+def test_tail_of_gives_whole_new_lines_and_the_unfinished_one() -> None:
+    raw = "one\ntwo\nthr"
+    first = tail_of(raw)
+    assert (first.text, first.partial, first.offset, first.restart) == (
+        "one\ntwo\n",
+        "thr",
+        8,
+        True,
+    )
+    raw += "ee\n\x1b[31mfour\x1b[0m\n"
+    more = tail_of(raw, first.offset)
+    assert (more.text, more.partial, more.restart) == ("three\nfour\n", "", False)
+    assert tail_of(raw, more.offset).text == ""
+    assert tail_of("short\n", 999).restart  # shorter than the offset: another log, start over
+
+
+def test_a_long_log_keeps_its_end_and_says_it_was_cut() -> None:
+    lines = [f'{{"type":"assistant","n":{i}}}' for i in range(200_000)]
+    raw = "\n".join([*lines, '{"type":"result","result":"Final."}']) + "\n"
+    assert len(raw) > MAX_OUTPUT
+    run = FakeRun(stdout=raw)
+    result = client(run).logs("r1")
+    assert result.cut and result.text.endswith('{"type":"result","result":"Final."}\n')
+    assert len(result.text) <= MAX_OUTPUT
+    assert result.text.split("\n", 1)[0] in lines  # it starts at a whole line
+    tail = client(run).log_tail("r1", 10)  # far behind: start over from the kept end
+    assert tail.restart and tail.cut and tail.text == result.text
+
+
+def test_ls_json_is_not_cut_at_the_log_cap() -> None:
+    job = '{"name": "job-%d", "job": {"name": "job-%d", "prompt": "%s"}}'
+    raw = "[" + ",".join(job % (i, i, "x" * 10_000) for i in range(400)) + "]"
+    assert len(raw) > 3_200_000
+    result = client(FakeRun(stdout=raw)).list_jobs()
+    assert not result.error and len(result.jobs) == 400
+
+
+def test_log_tail_calls_agentcron_once_and_falls_back_to_stderr() -> None:
+    run = FakeRun(stdout="a\nb\n")
+    tail = client(run).log_tail("r1", 2)
+    assert tail.text == "b\n" and tail.offset == 4
+    assert run.calls == [["/bin/agentcron", "logs", "r1"]]
+    assert "not a valid run id" in client(run).log_tail("--x").error
+
+    class Run(FakeRun):
+        def __call__(self, args: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+            out = "oops" if "--stderr" in args else ""
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+    empty = client(Run()).log_tail("r1", 0)
+    assert (empty.text, empty.offset, empty.restart) == ("oops", 0, True)
 
 
 @pytest.mark.parametrize("bad", ["", "--help", "-x", "a b", "r1;rm -rf /", "$(id)", "x" * 200])

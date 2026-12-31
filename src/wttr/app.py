@@ -6,6 +6,7 @@ board; poll() picks up finished results. The store is only used from the calling
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import functools
 import io
@@ -14,8 +15,10 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -76,7 +79,7 @@ from .editing import apply as apply_proposal
 from .editing import config_dir as agentcron_config_dir
 from .manifest import FILE as MANIFEST
 from .manifest import PLACEHOLDER
-from .page import Line, Section, kv, markdown_lines, text_lines
+from .page import Layout, Line, Row, Section, kv, markdown_lines
 from .paths import close_after, confirming, done_days, oldest_first, reply_starts
 from .paths import config_dir as wttr_config_dir
 from .render import relative, run_style, short_time, span, took
@@ -93,7 +96,7 @@ from .storage import (
     StoreError,
     Task,
 )
-from .transcript import transcript
+from .transcript import Stream, transcript
 from .worker import draft_worker, repair_runner
 
 RELOAD_EVERY = 5.0  # seconds: pick up tickets that runs add while the board is open
@@ -101,6 +104,38 @@ JOBS_EVERY = 60.0
 JOBS_EVERY_ACTIVE = 5.0  # while a run is queued or going on
 KICK_AGAIN = 120  # seconds before a queue is started again
 LIVE_EVERY = 2.0  # an open log of a running run is fetched again this often
+
+
+@dataclass
+class _Follow:
+    """The open run log: what was read of it so far, parsed and laid out.
+
+    A live log is read again every LIVE_EVERY seconds, but only what it gained: agentcron's
+    output after the offset (see agentcron.LogTail). Its new lines are parsed and wrapped
+    on a worker thread; the screen thread only swaps in the finished rows.
+    """
+
+    run_id: str
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    offset: int = 0
+    stream: Stream = field(default_factory=Stream)
+    layout: Layout = field(default_factory=Layout)
+    partial: str = ""
+    live: bool | None = None
+    width: int = 0
+    read: int = 0  # reads made
+    shown: int = 0  # the newest read shown
+    page: _LogPage | None = None  # the last one laid out
+
+
+@dataclass(frozen=True)
+class _LogPage:
+    read: int = 0
+    sections: list[Section] | None = None  # the same list as before when nothing changed
+    rows: list[Row] = field(default_factory=list)
+    width: int = 0
+    empty: bool = False  # the run printed nothing (yet)
+    error: str = ""
 
 
 def _local(value: str) -> str:
@@ -331,6 +366,7 @@ class Controller:
         self._version: int | None = None  # the store's data_version the board shows
         self._history_out = False
         self._live_at, self._live_out = clock(), False
+        self._follow: _Follow | None = None
         self._editor = editor
         self._drafter = drafter
         self._repairer = repairer
@@ -541,6 +577,11 @@ class Controller:
             else:  # none open: look again in LIVE_EVERY, not on every tick and key
                 self._ask_at, self._ask_out = now, False
         pager = self.board.pager
+        follow = self._follow
+        if follow is not None and not any(
+            p.log and p.run_id == follow.run_id for p in self.board.pagers
+        ):
+            self._follow = None  # its log was closed: let go of what was read
         if (
             pager is not None
             and pager.log
@@ -643,28 +684,63 @@ class Controller:
             for job in self.board.all_jobs
         )
 
+    def _read_log(self, follow: _Follow, live: bool, width: int) -> _LogPage:
+        """On a worker thread: read what the log gained, parse and lay out only that."""
+        with follow.lock:
+            tail = self.client.log_tail(follow.run_id, follow.offset)
+            if tail.error:
+                return _LogPage(error=tail.error)
+            if tail.restart:
+                follow.stream, follow.layout = Stream(tail.cut), Layout()
+            follow.stream.feed(tail.text)
+            follow.offset = tail.offset
+            follow.read += 1
+            same = (tail.partial, live, width) == (follow.partial, follow.live, follow.width)
+            if follow.page is not None and same and not (tail.restart or tail.text):
+                # Nothing new: no parsing, no layout; the page already made is the newest.
+                follow.page = dataclasses.replace(follow.page, read=follow.read)
+                return follow.page
+            follow.partial, follow.live, follow.width = tail.partial, live, width
+            page = follow.stream.page(live, tail.partial)
+            whole = tail.restart and (tail.text + tail.partial).strip() == NO_OUTPUT
+            empty = whole and follow.stream.sections(live, tail.partial) is None
+            rows = follow.layout(page, width)
+            follow.page = _LogPage(follow.read, page, rows, width, empty)
+            return follow.page
+
     def _fetch_log(self, run_id: str, refresh: bool = False) -> None:
-        def done(result: LogResult) -> None:
+        follow = self._follow
+        if follow is None or follow.run_id != run_id or not refresh:
+            follow = self._follow = _Follow(run_id)
+        live = self._is_live(run_id)
+
+        def done(result: _LogPage) -> None:
             if refresh:
                 self._live_out = False
             if result.error:
                 if not refresh:
                     self.board.message = f"Log unavailable: {result.error}"
                 return
-            live = self._is_live(run_id)
-            page = transcript(result.text, live)
-            if page is None and result.text.strip() == NO_OUTPUT:
-                page = self._still_going(run_id)
-            if not page:
-                page = [Section("Output", text_lines(result.text) or [[("(empty)", "dim")]])]
+            if result.read <= follow.shown:
+                return  # an older read that finished late
+            follow.shown = result.read
+            page = result.sections
+            shown = self.board.pager
+            if page is None or (refresh and shown is not None and shown.sections is page):
+                return  # the log did not change
+            rows: tuple[int, list[Row]] | None = (result.width, result.rows)
+            if result.empty:
+                page = self._still_going(run_id) or page
+                rows = rows if page is result.sections else None
             if refresh:
-                self.board.update_log(run_id, page, live)
+                self.board.update_log(run_id, page, live, rows=rows)
                 return
             self.board.message = ""
             title = f"Run log {run_id}"
-            self.board.open_pager(title, page, run_id=run_id, log=True, live=live)
+            self.board.open_pager(title, page, run_id=run_id, log=True, live=live, rows=rows)
 
-        self._submit(lambda: self.client.logs(run_id), done)
+        width = self.board.width
+        self._submit(lambda: self._read_log(follow, live, width), done)
 
     def _detail(self, task: Task) -> list[Section]:
         board = self.board

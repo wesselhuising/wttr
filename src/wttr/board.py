@@ -625,8 +625,12 @@ class Board:
         task_id: int = 0,
         proposal: bool = False,
         ask: bool = False,
+        rows: tuple[int, list[Row]] | None = None,
     ) -> None:
-        """Open a page over the board; plain lines get one frame titled Output."""
+        """Open a page over the board; plain lines get one frame titled Output.
+
+        rows: the sections already laid out (width, rows), as a live log is off the screen
+        thread."""
         if content and all(isinstance(item, Section) for item in content):
             sections = [item for item in content if isinstance(item, Section)]
         else:
@@ -644,6 +648,7 @@ class Board:
             follow=live or ask,
         )
         self.pagers.append(pager)
+        self._keep_rows(pager, rows)
         if live or ask:
             self._scroll(0, to=len(self.pager_lines()))
         self.mode = Mode.PAGER
@@ -682,12 +687,23 @@ class Board:
         self._scroll(0)
         return True
 
-    def update_log(self, run_id: str, sections: list[Section], live: bool) -> bool:
+    def _keep_rows(self, pager: Pager, rows: tuple[int, list[Row]] | None) -> None:
+        if rows is not None and rows[0] == self.width:
+            pager._rows = (id(pager.sections), rows[0], rows[1])
+
+    def update_log(
+        self,
+        run_id: str,
+        sections: list[Section],
+        live: bool,
+        rows: tuple[int, list[Row]] | None = None,
+    ) -> bool:
         """New content for the open log of run_id; False when that log is not on top."""
         pager = self.pager
         if pager is None or not pager.log or pager.run_id != run_id:
             return False
         pager.sections, pager.live = sections, live
+        self._keep_rows(pager, rows)
         self._scroll(0, to=len(self.pager_lines()) if pager.follow else None)
         return True
 
