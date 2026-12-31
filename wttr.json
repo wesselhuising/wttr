@@ -40,7 +40,7 @@
   },
   "runner": {
     "enabled": true,
-    "ship": "pr",
+    "ship": "pr-merge",
     "checks": [
       "uv run pytest",
       "uv run ruff check .",

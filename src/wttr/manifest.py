@@ -323,7 +323,10 @@ SHIP = {
    --delete-branch. Check the result where it is deployed, if it is.
    Not confident, or a check failed you could not fix: leave the PR open and --ask.""",
     "pr": """5. Commit, git push origin ticket-<id>, and open a pull request with gh pr create (a
-   body saying what changed and how you checked it). Do not merge it: the owner does.""",
+   body saying what changed and how you checked it). Do not merge it: the owner does.
+6. So the ticket is not finished until it is merged: hand it back with --ask, saying
+   "PR ready for you to merge: <link>", what changed and how you checked it. Never --done
+   while the PR is open; the owner closes the ticket once it is merged.""",
     "push": """5. Commit, git fetch origin, git rebase origin/main, git push origin HEAD:main.""",
 }
 

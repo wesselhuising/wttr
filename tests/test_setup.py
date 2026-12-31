@@ -426,3 +426,11 @@ def test_project_notes_reach_every_run(tmp_path: Path) -> None:
     a, runner = specs(data, tmp_path)[1]
     assert "Ship improvements yourself.\nMeasure first." in a.prompt
     assert "Ship improvements yourself." in runner.prompt
+
+
+def test_with_ship_pr_an_open_pull_request_is_handed_back_to_the_owner(tmp_path: Path) -> None:
+    data = {"project": "shop", "schedules": {}, "runner": {"ship": "pr"}}
+    _, [tickets], _ = specs(data, tmp_path)
+    assert "--ask" in tickets.prompt and "PR ready for you to merge" in tickets.prompt
+    assert "Never --done\n   while the PR is open" in tickets.prompt
+    assert "gh pr merge" not in tickets.prompt
