@@ -100,6 +100,10 @@ ANY_COMMAND = re.compile(
     r"^Bash\((?:bash|sh|zsh|fish|dash|eval|exec|env|source|\.|nohup|command|builtin)"
     r"(?:\s+-\w+)*(?:\s+\*|\s+-c\b.*|\s*\*)?\)$"
 )
+# Two rules joined into one string ("Bash(npm *),Bash(*)"): the agent CLI reads a comma- or
+# space-separated list, so the second rule would slip past every check of the first.
+JOINED = re.compile(r"\)[\s,]+(Bash|Edit|Write|Read|Glob|Grep|WebFetch|WebSearch|Skill|mcp__)")
+SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,80}")
 TOO_WIDE = {"Bash", "Bash(*)", "Bash(**)", "Edit", "Write", "Edit(**)", "Write(**)"}
 
 
@@ -156,6 +160,8 @@ def rule_problem(rule: str) -> str:
         return "allows everything; name the commands"
     if not RULE.fullmatch(rule) or "\n" in rule:
         return "is not a permission rule like Bash(npm *)"
+    if JOINED.search(rule):
+        return "holds more than one rule: give each its own entry"
     if rule in BLOCKED or rule.startswith(("Bash(sudo", "Bash(agentcron ")):
         return "is never allowed"
     if ANY_COMMAND.match(rule):
@@ -536,6 +542,8 @@ def specs(
             off.append(name)
             continue
         skill = _text(raw.get("skill"), f"{here}.skill", key)
+        if not SKILL.fullmatch(skill):
+            raise ManifestError(f"{here}.skill: {skill!r} is not a skill name")
         cron = _text(raw.get("cron"), f"{here}.cron")
         if not CRON.fullmatch(cron):
             raise ManifestError(f"{here}.cron: {cron!r} is not a five-field cron line")
