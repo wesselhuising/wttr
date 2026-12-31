@@ -194,6 +194,39 @@ def openapi() -> dict[str, Any]:
     return spec
 
 
+# The fields of a pushed row that the readers and the page rely on. Other fields pass through.
+ROWS: dict[str, dict[str, type]] = {
+    "tickets": {"id": int, "title": str, "status": str, "project": str, "updated_at": str,
+                "comments": list, "sightings": list},
+    "schedules": {"name": str, "project": str},
+    "running": {"id": str, "job": str},
+}  # fmt: skip
+
+
+def board_problem(board: Any) -> str:
+    """Why a pushed board is refused, or "". Reads mix all machines: one bad row breaks them all."""
+    if not isinstance(board, dict):
+        return "expected board: {tickets, schedules, running}"
+    for key, fields in ROWS.items():
+        rows = board.get(key, [])
+        if not isinstance(rows, list):
+            return f"{key}: expected a list"
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict):
+                return f"{key}[{i}]: expected an object"
+            for field, kind in fields.items():
+                value = row.get(field)
+                if not isinstance(value, kind) or isinstance(value, bool):
+                    return f"{key}[{i}].{field}: expected {kind.__name__}"
+                if isinstance(value, list) and not all(isinstance(v, dict) for v in value):
+                    return f"{key}[{i}].{field}: expected objects"
+    try:  # NaN and lone surrogates get through json.loads, but cannot be sent to a reader
+        json.dumps(board, ensure_ascii=False, allow_nan=False).encode()
+    except ValueError:
+        return "board: has text or numbers that are not valid JSON"
+    return ""
+
+
 class Hub:
     def __init__(self, store: HubStore) -> None:
         self.store = store
@@ -275,11 +308,10 @@ class Hub:
         if body.get("unchanged") is True:
             self.store.touch(machine)
             return {"ok": True}
-        snapshot = body.get("board")
-        if not isinstance(snapshot, dict) or not all(
-            isinstance(snapshot.get(k, []), list) for k in ("tickets", "schedules", "running")
-        ):
-            raise ApiError(HTTPStatus.BAD_REQUEST, "expected board: {tickets, schedules, running}")
+        snapshot: Any = body.get("board")
+        problem = board_problem(snapshot)
+        if problem:
+            raise ApiError(HTTPStatus.BAD_REQUEST, problem)
         self.store.save_board(machine, snapshot, str(body.get("version", "")))
         return {"ok": True}
 

@@ -19,7 +19,7 @@ from wttr.storage import Store
 
 from helpers import Clock, FakeClient
 
-BOARD = {
+BOARD: dict[str, Any] = {
     "tickets": [
         {"id": 1, "title": "fix", "status": "todo", "project": "shop", "updated_at": "2",
          "comments": [{"author": "you", "body": "go"}], "sightings": []},
@@ -92,6 +92,54 @@ def test_several_machines(store: hub.HubStore) -> None:
     assert h.handle("GET", "/tickets/1?machine=work", f"Bearer {a}", {})[1]["machine"] == "work"
     store.revoke("machine", "work")  # its board goes with it
     assert len(h.handle("GET", "/tickets", f"Bearer {a}", {})[1]) == 2
+
+
+TICKET: dict[str, Any] = BOARD["tickets"][0]
+
+
+@pytest.mark.parametrize(
+    ("bad", "where"),
+    [
+        ({"tickets": ["x"]}, "tickets[0]"),
+        ({"tickets": [TICKET, None]}, "tickets[1]"),
+        ({"tickets": [{**TICKET, "id": "1"}]}, "tickets[0].id"),
+        ({"tickets": [{**TICKET, "id": True}]}, "tickets[0].id"),
+        ({"tickets": [{**TICKET, "title": None}]}, "tickets[0].title"),
+        ({"tickets": [{**TICKET, "status": 1}]}, "tickets[0].status"),
+        ({"tickets": [{**TICKET, "project": ["shop"]}]}, "tickets[0].project"),
+        ({"tickets": [{**TICKET, "updated_at": 2}]}, "tickets[0].updated_at"),
+        ({"tickets": [{**TICKET, "comments": 3}]}, "tickets[0].comments"),
+        ({"tickets": [{**TICKET, "comments": [None]}]}, "tickets[0].comments"),
+        ({"tickets": [{**TICKET, "body": "\ud800"}]}, "not valid JSON"),
+        ({"tickets": [{**TICKET, "seen": float("nan")}]}, "not valid JSON"),
+        ({"schedules": ["x"]}, "schedules[0]"),
+        ({"schedules": [{"name": "ci", "project": {}}]}, "schedules[0].project"),
+        ({"running": [1]}, "running[0]"),
+    ],
+)
+def test_a_bad_board_is_refused_and_the_others_stay_readable(
+    store: hub.HubStore, bad: dict[str, Any], where: str
+) -> None:
+    h = hub.Hub(store)
+    a = store.add_token("app", "web", ("read",))
+    good, evil = store.add_token("machine", "home"), store.add_token("machine", "work")
+    assert h.handle("POST", "/sync", f"Bearer {good}", {"board": BOARD})[0] == 200
+    status, answer = h.handle("POST", "/sync", f"Bearer {evil}", {"board": bad})
+    assert status == HTTPStatus.BAD_REQUEST and where in answer["error"]
+    for path, count in (("/tickets", 2), ("/schedules", 1), ("/runs", 1), ("/projects", 1)):
+        status, rows = h.handle("GET", path, f"Bearer {a}", {})
+        assert status == 200 and len(rows) == count
+    assert h.handle("GET", "/tickets/1", f"Bearer {a}", {})[0] == 200
+
+
+def test_a_real_snapshot_is_accepted(tmp_path: Path) -> None:
+    with Store(tmp_path / "b.db") as s:
+        t = s.add("fix", project="shop", job="shop-ci", run_id="r_1").task
+        s.comment(t.id, "go")
+        s.add("no project")
+        jobs = JobsResult((Job("shop-ci", repo="/x/shop"), Job("loose")), running=(Run("r_1"),))
+        snap = hubsync.board(s, cast(Client, FakeClient(jobs)))
+    assert hub.board_problem(json.loads(json.dumps(snap))) == ""
 
 
 def test_connect_saves_a_private_file(tmp_path: Path) -> None:
