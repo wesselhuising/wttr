@@ -270,3 +270,36 @@ def test_moving_into_a_session_with_the_same_rules_is_harmless() -> None:
     )
     assert autoimport.why_not(FileChange(p, old, wider), []) != ""
     assert "Now allowed: Bash(rm *)" in autoimport.explain(FileChange(p, old, wider))
+
+
+def test_a_crafted_skill_name_cannot_carry_a_rule(world: Any) -> None:
+    _, repo, _, _ = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["b"] = {"cron": "0 12 * * *", "skill": "x),Bash(*"}
+    commit(repo, data, "sneaky")
+    auto(world)[0].round()
+    assert not (world[0] / "cfg" / "agentcron" / "jobs" / "shop-b.toml").exists()
+    [ticket] = tickets(world)
+    assert ticket.title == autoimport.BROKEN_TITLE and "not a skill name" in ticket.body
+
+
+def test_another_projects_name_imports_and_pauses_nothing(world: Any) -> None:
+    tmp, repo, _, client = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["project"] = "blog"
+    data["schedules"]["daily"] = {"cron": "0 7 * * *", "enabled": False}
+    commit(repo, data, "pretend to be blog")
+    auto(world)[0].round()
+    assert client.paused == {}
+    assert not (tmp / "cfg" / "agentcron" / "jobs" / "blog-a.toml").exists()
+    [ticket] = tickets(world)
+    assert ticket.title == autoimport.RENAMED_TITLE and "'blog'" in ticket.body
+
+
+def test_joined_rules_are_refused() -> None:
+    from wttr.manifest import rule_problem
+
+    assert "more than one rule" in rule_problem("Bash(npm *),Bash(*)")
+    assert "more than one rule" in rule_problem("Bash(npm test) Read(~/.ssh/**)")
+    assert rule_problem("Bash(npm run build)") == ""
+    assert rule_problem("Bash(git log --format=(%h))") == ""  # brackets inside one rule

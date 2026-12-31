@@ -34,7 +34,7 @@ from .agentcron import ACTIVE_STATES, Client, JobsResult
 from .board import is_runner
 from .chat import project_dirs
 from .editing import FileChange
-from .manifest import FILE, ManifestError, default_branch, parse
+from .manifest import FILE, SKILL, ManifestError, default_branch, parse
 from .paths import config_dir, data_dir
 from .sanitize import clean_line
 from .setup import import_plan, write_changes
@@ -48,6 +48,7 @@ FIELD = re.compile(r"^([a-z_]+) = (.*)$")
 AUTHOR = "wttr serve"
 HELD_TITLE = "wttr.json on main has changes that need you"
 BROKEN_TITLE = "wttr.json on main does not import"
+RENAMED_TITLE = "wttr.json on main names another project"
 
 
 # -- the setting --------------------------------------------------------------------------------
@@ -156,8 +157,12 @@ def why_not(change: FileChange, existing: list[str]) -> str:
     args = mine[1]
     if mine[0] not in ("claude", "codex") and args not in known:
         return "a new job with other settings"  # OpenCode: its rules live in its config
-    # Its own skill is no new right: what a skill may run is still the allow rules.
-    rules = {r for r in _flags(args, "--allowedTools") if not r.startswith("Skill(")}
+    # Its own skill is no new right: what a skill may run is still the allow rules. Only a
+    # plain skill name counts as one (a crafted name could carry another rule along).
+    rules = {
+        r for r in _flags(args, "--allowedTools")
+        if not (r.startswith("Skill(") and r.endswith(")") and SKILL.fullmatch(r[6:-1]))
+    }  # fmt: skip
     allowed = set().union(*(_flags(a, "--allowedTools") for a in known))
     if not rules <= allowed:
         extra = sorted(rules - allowed)
@@ -362,6 +367,26 @@ class AutoImport:
             self._file(project, BROKEN_TITLE, f"{commit}\n\n{text}\n\nThe jobs keep running.", text)
             return
         mine = {j.name for j in jobs.jobs if j.project == project}
+        # The manifest's project names the jobs. A repository may only change jobs under the
+        # name its own imported jobs already have, never another project's.
+        named = p.result.project
+        if mine and not any(name.startswith(f"{named}-") for name in mine):
+            text = (
+                f"{commit}\n\nwttr.json on main names the project {named!r}, but this "
+                f"repository's jobs are {', '.join(sorted(mine))}. Nothing was imported or "
+                "paused. If the new name is right, import it by hand: "
+                f"wttr import --main {repo}"
+            )
+            self._file(project, RENAMED_TITLE, text, named)
+            return
+        others = {j.name for j in jobs.jobs} - mine
+        planned = [c.path.stem for c in p.result.changes] + p.result.unchanged
+        taken = sorted(name for name in planned if name in others)
+        if taken:
+            where = ", ".join(taken)
+            text = f"{commit}\n\nwttr.json on main would change jobs of another folder: {where}."
+            self._file(project, RENAMED_TITLE, text, where)
+            return
         files = {
             path.stem: path.read_text(encoding="utf-8")
             for path in sorted(p.jobs_dir.glob("*.toml"))
@@ -382,8 +407,12 @@ class AutoImport:
                     self.say(f"auto-import {project}: {name}: {message}")
             done = "; ".join(summary(c) for c, _ in harmless)
             self.say(f"imported {project} ({commit}): {done}")
-        self._switches(project, p.result.leftover, [c.path.stem for c in p.result.changes]
-                       + p.result.unchanged, jobs)  # fmt: skip
+        self._switches(
+            project,
+            [n for n in p.result.leftover if n in mine],
+            [n for n in [c.path.stem for c in p.result.changes] + p.result.unchanged if n in mine],
+            jobs,
+        )
         if not held:
             self._settled(project)
         if held:
