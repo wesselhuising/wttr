@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .approval import approves, asks_import
 from .sanitize import clean_line, clean_text
 
 STATUSES = ("inbox", "todo", "doing", "done")
@@ -483,11 +484,28 @@ class Store:
         task = self._require(task_id)
         if closes(body):
             return self.comment(task_id, body, status="done", agent="")
+        if approves(body) and self.asks_import(task_id):
+            # Yes to importing wttr.json: the board or wttr serve imports it, not the runner.
+            return self.comment(task_id, body)
         handed = task.agent == "waiting" or bool(task.until) or (starts and task.agent == "")
         if task.project and task.status != "done" and handed:
             task = self.comment(task_id, body)
             return self.start(task_id)
         return self.comment(task_id, body)
+
+    def asks_import(self, task_id: int) -> bool:
+        """Whether the ticket waits for the owner to approve importing wttr.json."""
+        task = self._require(task_id)
+        others = [c.body for c in self.comments(task_id) if c.author != OWNER]
+        return task.status != "done" and asks_import(task.title, task.body, others)
+
+    def import_approved(self, task_id: int) -> bool:
+        """The owner said yes to the import, after the last thing anyone else said there."""
+        comments = self.comments(task_id)
+        last_other = max((c.created_at for c in comments if c.author != OWNER), default="")
+        seen = max((s.seen_at for s in self.sightings(task_id)), default="")
+        mine = [c for c in comments if c.author == OWNER and c.created_at > max(last_other, seen)]
+        return bool(mine) and approves(mine[-1].body) and self.asks_import(task_id)
 
     def wake(self, today: str) -> list[Task]:
         """Tickets whose Later date has come: back to the ticket runner (To do), or to the

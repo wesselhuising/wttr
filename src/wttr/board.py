@@ -1313,6 +1313,13 @@ class Board:
             return ImportChanges()
         elif key == "e" and pager.job and not pager.proposal:
             self.mode, self.input, self.change_job = Mode.CHANGE, "", pager.job
+        elif key in ("y", "Y") and pager.task_id and not pager.proposal:
+            # Yes, in one key: approves an import the ticket waits for, or answers its question.
+            ticket = self.task(pager.task_id)
+            if ticket is None or ticket.status == "done":
+                self.message = "That ticket is closed"
+                return None
+            return AddComment(ticket.id, "Yes.")
         elif key in ("c", "S", "d", "x") and pager.task_id:
             ticket = self.task(pager.task_id)
             if ticket is None:

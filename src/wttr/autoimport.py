@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 
 from .agentcron import ACTIVE_STATES, Client, JobsResult
+from .approval import HELD_TITLE as HELD_TITLE
 from .board import is_runner
 from .chat import project_dirs
 from .editing import FileChange
@@ -49,7 +50,6 @@ DEFAULT = "harmless"
 HARMLESS = {"schedule", "timezone", "timeout", "catchup", "prompt"}
 FIELD = re.compile(r"^([a-z_]+) = (.*)$")
 AUTHOR = "wttr serve"
-HELD_TITLE = "wttr.json on main has changes that need you"
 BROKEN_TITLE = "wttr.json on main does not import"
 RENAMED_TITLE = "wttr.json on main names another project"
 
@@ -466,6 +466,18 @@ class AutoImport:
             [n for n in [c.path.stem for c in p.result.changes] + p.result.unchanged if n in mine],
             jobs,
         )
+        approved = self._approval(project, repo) if held else None
+        if held and approved is not None:
+            for name, ok, message in write_changes([c for c, _ in held], self.client):
+                if not ok:
+                    self.say(f"auto-import {project}: {name}: {message}")
+                    return
+            done = "; ".join(summary(c) for c, _ in held)
+            with Store(self.db) as store:
+                store.comment(approved, f"Imported on your OK ({commit}): {done}", author=AUTHOR,
+                              status="done", agent="")  # fmt: skip
+            self.say(f"imported {project} on the owner's OK (#{approved}): {done}")
+            held = []
         if not held:
             self._settled(project)
         if held:
@@ -481,12 +493,24 @@ class AutoImport:
             lines += [
                 "## What you can do",
                 "",
-                f"- Fine with it: import exactly what is on main with  wttr import --main {repo}",
+                "- Fine with it: reply yes here (or press y on this ticket in the board): wttr",
+                "  imports exactly what is on main.",
                 "- Not fine: change wttr.json on main; the next change asks again. Close this",
                 "  ticket meanwhile.",
             ]
             if self._file(project, HELD_TITLE, "\n".join(lines), key):  # said once, not each round
                 self.say(f"auto-import {project}: {len(held)} change(s) wait for you on the board")
+
+    def _approval(self, project: str, repo: Path) -> int | None:
+        """The ticket of this project where the owner approved the import, if any (tickets
+        name the project by its folder, jobs by wttr.json's name: either counts)."""
+        names = {project, repo.name}
+        with Store(self.db) as store:
+            for task in store.tasks():
+                open_here = task.project in names and task.status != "done"
+                if open_here and store.import_approved(task.id):
+                    return task.id
+        return None
 
     def _settled(self, project: str) -> None:
         """Nothing waits any more (imported by hand, or changed back): close the old ticket."""

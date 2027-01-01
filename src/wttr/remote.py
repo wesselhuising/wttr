@@ -36,9 +36,11 @@ from .agentcron import (
     tail_of,
 )
 from .api import PORT
+from .approval import asks_import
 from .editing import Proposal
 from .sanitize import clean_text
 from .storage import (
+    OWNER,
     AddResult,
     Chat,
     Comment,
@@ -148,6 +150,14 @@ class RemoteStore:
     def comments(self, task_id: int) -> list[Comment]:
         data = self._one(task_id) or {}
         return [_make(Comment, c) for c in data.get("comments", [])]
+
+    def asks_import(self, task_id: int) -> bool:
+        """Whether the ticket waits for the owner to approve importing wttr.json."""
+        data = self._one(task_id) or {}
+        if not data or data.get("status") == "done":
+            return False
+        others = [c.get("body", "") for c in data.get("comments", []) if c.get("author") != OWNER]
+        return asks_import(str(data.get("title", "")), str(data.get("body", "")), others)
 
     def sightings(self, task_id: int) -> list[Sighting]:
         data = self._one(task_id) or {}
