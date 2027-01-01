@@ -34,7 +34,7 @@ from .paths import close_after, data_dir
 from .sanitize import clean_line
 from .storage import Store
 from .tidy import EVERY as TIDY_EVERY
-from .tidy import close_quiet, wake
+from .tidy import close_quiet, merged_prs, wake
 
 EVERY = 30  # seconds between rounds
 KICK_AGAIN = 120  # seconds before the same job is started again (the service needs a moment)
@@ -93,6 +93,8 @@ class Service:
         self.tidied = self.clock()
         for task in close_quiet(self.store, self.client, jobs, close_after()):
             self.say(f"closed #{task.id}: {task.job} stopped reporting it")
+        for task in merged_prs(self.store):
+            self.say(f"closed #{task.id}: its pull request is merged")
 
     def _kick(self, name: str, why: str) -> None:
         now = self.clock()

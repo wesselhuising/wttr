@@ -224,3 +224,35 @@ def test_with_reply_starts_any_reply_hands_a_ticket_to_its_runner(store: Store) 
     assert (task.status, task.agent) == ("todo", "queued")
     plain = store.add("no project").task.id
     assert store.reply(plain, "hm", starts=True).status == "inbox"  # no runner to hand it to
+
+
+# -- Merged pull requests ------------------------------------------------------------------
+
+
+def test_a_ticket_closes_once_its_pull_request_is_merged(store: Store) -> None:
+    tid = waiting(store)
+    link = "https://github.com/me/shop/pull/5"
+    store.comment(tid, "replaces https://github.com/me/shop/pull/4", author="shop-tickets")
+    store.comment(tid, f"PR ready for you to merge: {link}", author="shop-tickets",
+                  status="inbox", agent="waiting")  # fmt: skip
+    found = tidy.open_prs(store)
+    assert [(t.id, url) for t, url in found] == [(tid, link)]
+    assert tidy.close_merged(store, found, {link: "OPEN"}) == []
+    [closed] = tidy.close_merged(store, found, {link: "MERGED"})
+    assert closed.status == "done" and link in store.comments(tid)[-1].body
+
+
+def test_only_the_runners_links_count_and_only_github_pull_requests(store: Store) -> None:
+    mine = store.add("x", project="shop").task.id
+    store.comment(mine, "see https://github.com/me/shop/pull/9")  # the owner's own link
+    other = store.add("y", project="shop").task.id
+    store.comment(other, "https://evil.example/pull/1", author="shop-tickets")
+    assert tidy.open_prs(store) == []
+    assert tidy.pr_state("https://github.com/me/shop/pull/1; rm -rf /") == ""
+
+
+def test_a_parked_ticket_stays_parked_when_its_plan_pr_is_merged(store: Store) -> None:
+    tid = waiting(store)
+    store.comment(tid, "Plan merged: https://github.com/me/shop/pull/16; build on the 28th",
+                  author="shop-tickets", until="2099-01-28")  # fmt: skip
+    assert tidy.open_prs(store) == []

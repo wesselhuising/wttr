@@ -196,6 +196,9 @@ only you can read and passes it to the runs.
   every schedule to) runs well three times without reporting a ticket again, wttr closes it
   with a comment saying why. Not tickets you commented on, that wait for you, are parked or
   being worked on. `H` moves one back. `WTTR_CLOSE_AFTER` sets the number; `0` turns it off.
+- **Merged PRs close their ticket.** A ticket handed back with "PR ready for you to merge:
+  <link>" closes by itself once you merge that PR (`wttr serve` asks `gh pr view`, read-only,
+  every 10 minutes; without `gh` it skips this). Parked tickets stay parked.
 - **Done stays short.** Done shows the last 7 days (`+N older` in its title). Older tickets
   stay in the database: `/` searches them and `wttr list --all` lists them.
 
