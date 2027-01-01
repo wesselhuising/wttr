@@ -256,6 +256,8 @@ def _listing_rows(board: Board, height: int, now: dt.datetime) -> list[Row]:
     for job in board.schedules:
         jobs_of.setdefault(job.project, []).append(job)
     names = [text_width(row.job.short) for row in rows if row.job]
+    cadences = {row.job.name: cadence(row.job.schedule) for row in rows if row.job}
+    cadence_width = min(24, max((text_width(c) for c in cadences.values()), default=0))
     name_width = min(max(names, default=8), max(8, inner // 3))
     visible = max(1, (height - 2 if inner != width else height))
     top = max(0, min(listing.row - visible + 1, len(rows) - visible))
@@ -294,6 +296,7 @@ def _listing_rows(board: Board, height: int, now: dt.datetime) -> list[Row]:
                 bar,
                 (f"    {mark} ", style),
                 (pad(job.short, name_width) + "  ", "selected" if on else "bold"),
+                (pad(cadences[job.name], cadence_width) + "  ", "sel_meta" if on else "accent"),
                 (job_summary(job, now, board.jobs), "warn" if style == "warn" else summary_style),
                 (f" · {count} open" if count else "", "accent"),
                 ("", "selected" if on else "normal"),
@@ -303,6 +306,55 @@ def _listing_rows(board: Board, height: int, now: dt.datetime) -> list[Row]:
         return body
     title = f"All schedules · {total}"
     return _box(width, title, body, on=True)
+
+
+DAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _days(field: str) -> str:
+    """0-6 (7 is Sunday too), lists and ranges: 1-5 gives Mon to Fri, 1,3 gives Mon, Wed."""
+    parts = []
+    for part in field.split(","):
+        ends = part.split("-")
+        if not all(e.isdigit() and int(e) <= 7 for e in ends) or len(ends) > 2:
+            return ""
+        parts.append("–".join(DAYS[int(e)] for e in ends))
+    return ", ".join(parts)
+
+
+def cadence(schedule: str) -> str:
+    """How often a cron schedule fires, in words: daily 09:13, weekly Mon 09:13, hourly :07,
+    every 15 min, monthly 1st 08:00. Anything else stays the cron line itself."""
+    fields = schedule.split()
+    if schedule.strip() == "0 0 31 2 *":
+        return "on demand"  # wttr's never-firing runners and wttr-ask
+    if len(fields) != 5:
+        return schedule.strip()
+    minute, hour, dom, month, dow = fields
+    plain = minute.isdigit() and month == "*"
+    hours = hour.split(",")
+    if minute.startswith("*/") and minute[2:].isdigit() and fields[1:] == ["*"] * 4:
+        return f"every {minute[2:]} min"
+    if plain and hour == "*" and dom == dow == "*":
+        return f"hourly :{int(minute):02d}"
+    span = hour.split("-")
+    if plain and len(span) == 2 and all(h.isdigit() for h in span) and dom == dow == "*":
+        return f"hourly :{int(minute):02d}, {int(span[0]):02d}–{int(span[1]):02d}h"
+    if plain and hour.startswith("*/") and hour[2:].isdigit() and dom == dow == "*":
+        return f"every {hour[2:]} h at :{int(minute):02d}"
+    if not plain or not all(h.isdigit() and int(h) < 24 for h in hours):
+        return schedule.strip()
+    times = ", ".join(f"{int(h):02d}:{int(minute):02d}" for h in hours)
+    if dom == "*" and dow == "*":
+        return f"daily {times}"
+    if dom == "*" and _days(dow):
+        days = _days(dow)
+        return f"{'weekdays' if days == 'Mon–Fri' else 'weekly ' + days} {times}"
+    if dow == "*" and dom.isdigit():
+        n = int(dom)
+        suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+        return f"monthly {n}{suffix} {times}"
+    return schedule.strip()
 
 
 def ticket_meta(task: Task) -> str:
