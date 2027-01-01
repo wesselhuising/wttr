@@ -41,6 +41,32 @@ def server(tmp_path: Path) -> Iterator[tuple[Http, FakeClient, Path]]:
         srv.shutdown()
 
 
+def test_log_tail_over_http_and_from_an_older_server(
+    server: tuple[Http, FakeClient, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http, fake, _ = server
+    client = RemoteClient(http)
+    text = "a\n\x1b[2Jb\nc"
+    fake.log_results["r_1"] = LogResult(text=text)
+    first = client.log_tail("r_1")
+    assert (first.text, first.partial, first.restart) == ("a\nb\n", "c", True)
+    fake.log_results["r_1"] = LogResult(text=text + "d\ne\n")
+    more = client.log_tail("r_1", first.offset)
+    assert (more.text, more.partial, more.restart) == ("cd\ne\n", "", False)
+    assert client.log_tail("bad id").error  # refused by the server
+
+    real = http.call  # a wttr serve from before since: it sends the whole log every time
+
+    def old(method: str, path: str, body: Any = None) -> Any:
+        data = real(method, path.split("?")[0], body)
+        return {k: v for k, v in data.items() if k in ("id", "live", "text", "sections")}
+
+    monkeypatch.setattr(http, "call", old)
+    whole = client.log_tail("r_1")
+    assert whole.text == "a\nb\ncd\ne\n" and whole.restart
+    assert client.log_tail("r_1", whole.offset).text == ""
+
+
 def test_store_calls_over_http(server: tuple[Http, FakeClient, Path]) -> None:
     http, _, db = server
     store = RemoteStore(http)

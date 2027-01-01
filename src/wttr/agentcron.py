@@ -25,7 +25,8 @@ RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 JOB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # never a flag
 ACTIVE_STATES = frozenset({"queued", "running"})
 NO_OUTPUT = "(this run printed nothing)"
-MAX_OUTPUT = 2_000_000
+MAX_OUTPUT = 2_000_000  # of a log: its end is kept, where the summary and answer are
+MAX_JSON = 64_000_000  # of ls --json and other JSON: about 10 KB per job
 FAILED_STATES = frozenset({"failed", "timed_out", "timeout", "error", "cancelled", "abandoned"})
 
 
@@ -92,6 +93,46 @@ class JobsResult:
 class LogResult:
     text: str = ""
     error: str = ""
+    cut: bool = False  # longer than MAX_OUTPUT: the beginning was left out
+
+
+@dataclass(frozen=True)
+class LogTail:
+    """What a run's log gained since an offset, for following a live log.
+
+    text holds whole lines only, cleaned; partial is the line the run is still writing.
+    Offsets count characters of agentcron's output, so the caller keeps no state but one
+    number, and nor does wttr serve.
+    """
+
+    text: str = ""
+    partial: str = ""
+    offset: int = 0  # where the next call starts: the end of text
+    restart: bool = False  # text is the log from its start (or its kept end): drop the old
+    cut: bool = False  # the log's beginning was left out
+    error: str = ""
+
+
+def tail_of(raw: str, since: int = 0, limit: int = MAX_OUTPUT) -> LogTail:
+    """The part of raw after since, cut at its last line break, at most limit characters.
+
+    A log longer than limit starts over at a line break near its end, so the end (the
+    summary and the final answer) is what stays.
+    """
+    restart = since <= 0 or since > len(raw)  # a shorter log is another log: start over
+    start = 0 if restart else since
+    cut = False
+    if len(raw) - start > limit:
+        start = raw.find("\n", len(raw) - limit) + 1 or len(raw) - limit
+        restart = cut = True
+    end = raw.rfind("\n", start) + 1 or start
+    return LogTail(
+        text=clean_text(raw[start:end]),
+        partial=clean_text(raw[end:]),
+        offset=end,
+        restart=restart,
+        cut=cut,
+    )
 
 
 @dataclass(frozen=True)
@@ -246,8 +287,11 @@ class Client:
         self._run = run
         self._which = which
 
-    def _call(self, args: Sequence[str]) -> tuple[str, str]:
-        """Run agentcron with an argument list (never a shell); return (stdout, error)."""
+    def _call(self, args: Sequence[str], limit: int = MAX_JSON) -> tuple[str, str]:
+        """Run agentcron with an argument list (never a shell); return (stdout, error).
+
+        At most limit characters of stdout are kept: its start (0: all of it).
+        """
         path = self._which(self.binary)
         if path is None:
             return "", f"{self.binary} is not installed or not on PATH"
@@ -270,7 +314,8 @@ class Client:
             detail = _first_line(proc.stderr or "") or _first_line(proc.stdout or "")
             message = f"agentcron {args[0]} failed (exit {proc.returncode})"
             return "", f"{message}: {detail}" if detail else message
-        return (proc.stdout or "")[:MAX_OUTPUT], ""
+        out = proc.stdout or ""
+        return (out[:limit] if limit else out), ""
 
     def list_jobs(self) -> JobsResult:
         out, error = self._call(["ls", "--json"])
@@ -286,13 +331,24 @@ class Client:
     def logs(self, run_id: str) -> LogResult:
         if not RUN_ID.fullmatch(run_id):
             return LogResult(error=f"not a valid run id: {clean_line(run_id)[:80]!r}")
-        out, error = self._call(["logs", run_id])
+        tail = self.log_tail(run_id)
+        if tail.error:
+            return LogResult(error=tail.error)
+        return LogResult(text=tail.text + tail.partial, cut=tail.cut)
+
+    def log_tail(self, run_id: str, since: int = 0) -> LogTail:
+        """What the run's log gained after offset since (0: all of it, or its end)."""
+        if not RUN_ID.fullmatch(run_id):
+            return LogTail(error=f"not a valid run id: {clean_line(run_id)[:80]!r}")
+        out, error = self._call(["logs", run_id], limit=0)
         if error:
-            return LogResult(error=error)
+            return LogTail(error=error)
         if not out.strip():
-            err, _ = self._call(["logs", "--stderr", run_id])
-            out = err or NO_OUTPUT
-        return LogResult(text=clean_text(out))
+            err, _ = self._call(["logs", "--stderr", run_id], limit=0)
+            tail = tail_of(err or NO_OUTPUT)
+            # Offset 0: the next call looks at the output again from its start.
+            return dataclasses.replace(tail, text=tail.text + tail.partial, partial="", offset=0)
+        return tail_of(out, since)
 
     def show(self, name: str) -> JobDetail:
         if not JOB_NAME.fullmatch(name):

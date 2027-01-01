@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from wttr.page import layout, plain
 from wttr.sanitize import text_width
-from wttr.transcript import is_stream, transcript
+from wttr.transcript import CUT_NOTE, Stream, is_stream, transcript
 
 
 def ev(**fields: object) -> str:
@@ -135,3 +137,41 @@ def test_opencode_and_codex_events_show_as_activity() -> None:
     assert (
         activity.title == "Activity" and "Codex  Done it." in text and "▸ shell  make test" in text
     )
+
+
+CODEX = "\n".join(
+    ev(type="item.completed", item={"type": t, "text": f"{t} {i}", "command": "ls"})
+    for i, t in enumerate(["agent_message", "command_execution", "reasoning"] * 3)
+)
+LOGS = {
+    "claude": "\n".join(
+        [INIT, SAID, TOOL, RESULT, "not json", FAILED, SAID, ev(type="result", result="Hi.\nOk")]
+    ),
+    "codex": CODEX + "\n" + ev(type="turn.completed"),
+    "plain": "hello\n\nworld {}\n" + SAID,
+    "blank first": "\n\n" + INIT + "\n" + SAID,
+}
+
+
+@pytest.mark.parametrize("name", sorted(LOGS))
+@pytest.mark.parametrize("live", [True, False])
+def test_reading_a_log_bit_by_bit_gives_the_same_as_reading_it_whole(name: str, live: bool) -> None:
+    text = LOGS[name]
+    for step in (1, 7, 50, 333):
+        stream, fed = Stream(), 0
+        for end in [*range(step, len(text), step), len(text)]:
+            # What a live log gives: whole lines, and the line still being written.
+            whole = text.rfind("\n", 0, end) + 1
+            if whole > fed:
+                stream.feed(text[fed:whole])
+                fed = whole
+            assert stream.sections(live, text[fed:end]) == transcript(text[:end], live)
+        assert stream.sections(live, text[fed:]) == transcript(text, live)
+
+
+def test_a_cut_log_says_so_at_the_top() -> None:
+    sections = transcript(INIT + "\n" + SAID, live=False, cut=True)
+    assert sections is not None and sections[0].title == "Cut"
+    assert plain(sections[0]) == [CUT_NOTE]
+    page = Stream(cut=True).feed("plain words").page(live=False)
+    assert [s.title for s in page] == ["Cut", "Output"]

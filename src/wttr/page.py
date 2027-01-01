@@ -197,3 +197,85 @@ def layout(sections: list[Section], width: int) -> list[Row]:
                 body.append([(" ", "normal"), *part])
         rows += box(width, section.title, body, section.on)
     return rows
+
+
+@dataclass
+class _Laid:
+    """One section's lines and the framed rows they wrapped to."""
+
+    lines: list[Line]
+    ends: list[int]  # rows wrapped so far after each line
+    body: list[Row]  # fitted to the inside of the frame
+    framed: list[Row]
+    on: bool
+
+
+class Layout:
+    """layout() for sections that only grow, like a live run's log: lines it has wrapped
+    before (the same Line objects, at the start of a section) are not wrapped again."""
+
+    KEEP_BACK = 64  # lines at a section's end that may be replaced (a run's unfinished line)
+
+    def __init__(self) -> None:
+        self._width = 0
+        self._kept: dict[int, _Laid] = {}
+
+    def __call__(self, sections: list[Section], width: int) -> list[Row]:
+        if width < 4 or width != self._width:
+            self._kept = {}
+            self._width = width
+            if width < 4:
+                return layout(sections, width)
+        kept: dict[int, _Laid] = {}
+        rows: list[Row] = []
+        for index, section in enumerate(sections):
+            if index:
+                rows.append(row(width))
+            if not section.lines:
+                rows += box(width, section.title, [[(" ", "normal"), ("-", "dim")]], section.on)
+                continue
+            laid = self._laid(section, width)
+            kept[id(section.lines[0])] = laid
+            line = "line_on" if section.on else "line"
+            head = fit(f" {clean_line(section.title)} ", width - 3) if section.title else ""
+            rows.append(
+                row(
+                    width,
+                    ("╭─", line),
+                    (head, "accent" if section.on else "heading"),
+                    ("─" * (width - 3 - text_width(head)) + "╮", line),
+                )
+            )
+            rows += laid.framed
+            rows.append(row(width, ("╰" + "─" * (width - 2) + "╯", line)))
+        self._kept = kept
+        return rows
+
+    def _laid(self, section: Section, width: int) -> _Laid:
+        lines, inner = section.lines, width - 4
+        found = self._kept.get(id(lines[0]))
+        laid, done = found or _Laid([], [], [], [], section.on), 0
+        if found is not None and laid.lines[0] is lines[0]:
+            done = min(len(laid.lines), len(lines))
+            floor = max(0, done - self.KEEP_BACK)
+            while done > floor and laid.lines[done - 1] is not lines[done - 1]:
+                done -= 1
+            if done == floor and floor and laid.lines[done - 1] is not lines[done - 1]:
+                done = 0
+        if not done:
+            laid = _Laid([], [], [], [], section.on)
+        if done < len(laid.lines):  # lines at the end were replaced: unwrap them
+            keep = laid.ends[done - 1] if done else 0
+            del laid.lines[done:], laid.ends[done:], laid.body[keep:], laid.framed[keep:]
+        border = "line_on" if laid.on else "line"
+        for line in lines[done:]:
+            for part in _wrapped(line, inner) if inner > 0 else [line]:
+                fitted = row(width - 2, (" ", "normal"), *part)
+                laid.body.append(fitted)
+                laid.framed.append([("│", border), *fitted, ("│", border)])
+            laid.lines.append(line)
+            laid.ends.append(len(laid.body))
+        if laid.on != section.on:
+            laid.on, border = section.on, "line_on" if section.on else "line"
+            laid.framed = [[("│", border), *fitted, ("│", border)] for fitted in laid.body]
+        return laid

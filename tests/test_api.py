@@ -110,6 +110,23 @@ def test_run_log_has_sections(setup: tuple[api.Api, FakeClient, Path]) -> None:
     assert call(a, "GET", "/runs/bad%20id/log")[0] == HTTPStatus.NOT_FOUND
 
 
+def test_run_log_since_gives_only_the_new_lines(setup: tuple[api.Api, FakeClient, Path]) -> None:
+    a, client, _ = setup
+    first_two = EVENTS.index("\n", EVENTS.index("\n") + 1) + 1
+    client.calls.clear()
+    status, tail = call(a, "GET", f"/runs/r_1/log?since={first_two}")
+    assert status == HTTPStatus.OK
+    assert tail["text"] == "" and tail["partial"] == EVENTS[first_two:]
+    assert tail["offset"] == first_two and tail["restart"] is False and tail["cut"] is False
+    assert "sections" not in tail and "ls" not in client.calls  # no transcript, no job list
+    _, whole = call(a, "GET", "/runs/r_1/log?since=0")
+    assert whole["restart"] is True and whole["text"] + whole["partial"] == EVENTS
+    assert call(a, "GET", "/runs/r_1/log?since=-1")[0] == HTTPStatus.BAD_REQUEST
+    assert call(a, "GET", "/runs/r_1/log?since=x")[0] == HTTPStatus.BAD_REQUEST
+    assert call(a, "GET", "/runs/r_9/log?since=0")[0] == HTTPStatus.NOT_FOUND
+    assert call(a, "GET", "/runs/bad%20id/log?since=0")[0] == HTTPStatus.NOT_FOUND
+
+
 def test_questions(setup: tuple[api.Api, FakeClient, Path]) -> None:
     a, _, _ = setup
     _, q = call(a, "POST", "/questions", {"question": "what ran today?"})

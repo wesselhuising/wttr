@@ -30,11 +30,14 @@ from .agentcron import (
     JobDetail,
     JobsResult,
     LogResult,
+    LogTail,
     Run,
     RunsResult,
+    tail_of,
 )
 from .api import PORT
 from .editing import Proposal
+from .sanitize import clean_text
 from .storage import (
     AddResult,
     Comment,
@@ -233,11 +236,35 @@ class RemoteClient:
 
     def logs(self, run_id: str) -> LogResult:
         try:
-            return LogResult(
-                text=self.http.call("GET", f"/runs/{quote(run_id, safe='')}/log")["text"]
-            )
+            data = self.http.call("GET", f"/runs/{quote(run_id, safe='')}/log")
         except RemoteError as exc:
             return LogResult(error=str(exc))
+        return LogResult(text=str(data.get("text", "")), cut=data.get("cut") is True)
+
+    def log_tail(self, run_id: str, since: int = 0) -> LogTail:
+        """What the log gained after since. An older wttr serve ignores since and sends the
+        whole log: then the offsets count its text, and the board still parses only what
+        is new."""
+        path = f"/runs/{quote(run_id, safe='')}/log?{urlencode({'since': max(0, since)})}"
+        try:
+            data = self.http.call("GET", path)
+        except RemoteError as exc:
+            return LogTail(error=str(exc))
+        if not isinstance(data, dict):
+            return LogTail(error="wttr serve sent an unexpected log")
+        if "offset" not in data:
+            return tail_of(str(data.get("text", "")), since)
+        tail = _make(LogTail, data)
+        if not (isinstance(tail.offset, int) and isinstance(tail.text, str)):
+            return LogTail(error="wttr serve sent an unexpected log")
+        # The server cleaned it; clean again here, as everything from the network is.
+        return dataclasses.replace(
+            tail,
+            text=clean_text(tail.text),
+            partial=clean_text(str(tail.partial)),
+            restart=tail.restart is True,
+            cut=tail.cut is True,
+        )
 
     def show(self, name: str) -> JobDetail:
         try:

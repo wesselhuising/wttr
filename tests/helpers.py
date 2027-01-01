@@ -10,8 +10,10 @@ from wttr.agentcron import (
     JobDetail,
     JobsResult,
     LogResult,
+    LogTail,
     Run,
     RunsResult,
+    tail_of,
 )
 from wttr.storage import Task
 
@@ -92,6 +94,10 @@ class FakeClient:
     def logs(self, run_id: str) -> LogResult:
         self.calls.append(f"logs {run_id}")
         return self.log_results.get(run_id, LogResult(error="run not found"))
+
+    def log_tail(self, run_id: str, since: int = 0) -> LogTail:
+        result = self.logs(run_id)
+        return LogTail(error=result.error) if result.error else tail_of(result.text, since)
 
     def show(self, name: str) -> JobDetail:
         self.calls.append(f"show {name}")

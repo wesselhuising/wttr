@@ -22,28 +22,17 @@ INPUT_KEYS = (
 CLAUDE_EVENTS = {"system", "assistant", "user", "result"}
 
 
-def _events(text: str) -> list[dict[str, Any]] | None:
-    """The JSON events, or None when this is not stream-json output."""
-    events: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            if not events:
-                return None  # plain text output
-            continue  # a line cut off while the run is still writing
-        if isinstance(event, dict) and isinstance(event.get("type"), str):
-            events.append(event)
-        elif not events:
-            return None
-    return events or None
+def _event(line: str) -> dict[str, Any] | None:
+    """One line's JSON event, or None when the line is not one."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) and isinstance(event.get("type"), str) else None
 
 
 def is_stream(text: str) -> bool:
-    return _events(text) is not None
+    return Stream().feed(text).kind == "events"
 
 
 def _when(event: dict[str, Any]) -> str:
@@ -81,14 +70,13 @@ def _tool_summary(item: dict[str, Any]) -> str:
     return ""
 
 
-def _activity(events: list[dict[str, Any]]) -> list[Line]:
+def _claude(event: dict[str, Any]) -> list[Line]:
+    """The activity lines of one of Claude Code's events."""
     lines: list[Line] = []
-    for event in events:
-        kind = event.get("type")
-        message = event.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, list):
-            continue
+    kind = event.get("type")
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
         when = _when(event)
         for item in content:
             if not isinstance(item, dict):
@@ -207,15 +195,12 @@ def _codex(event: dict[str, Any], when: str) -> list[Line]:
     return []
 
 
-def _other_activity(events: list[dict[str, Any]]) -> list[Line]:
-    lines: list[Line] = []
-    for event in events:
-        when = _when(event)
-        if "part" in event or event.get("sessionID"):
-            lines += _opencode(event, when)
-        else:
-            lines += _codex(event, when)
-    return lines
+def _other(event: dict[str, Any]) -> list[Line]:
+    """The activity lines of one of Codex's or OpenCode's events."""
+    when = _when(event)
+    if "part" in event or event.get("sessionID"):
+        return _opencode(event, when)
+    return _codex(event, when)
 
 
 def _summary(result: dict[str, Any]) -> list[Line]:
@@ -258,24 +243,92 @@ def _summary(result: dict[str, Any]) -> list[Line]:
     return lines
 
 
-def transcript(text: str, live: bool) -> list[Section] | None:
+CUT_NOTE = "The log is too long to show whole: its beginning is left out."
+
+
+class Stream:
+    """A run's log read line by line, so a live log only parses the lines that are new.
+
+    feed() takes whole lines; sections() gives what transcript() gives for everything fed so
+    far, with the run's unfinished last line (partial) read as if it were whole.
+    """
+
+    def __init__(self, cut: bool = False) -> None:
+        self.cut = cut  # the log's beginning was left out
+        self.kind = ""  # "events" (stream-json), "plain", or "" (nothing but blank lines yet)
+        self.claude = False  # any of Claude Code's events: its full view
+        self.finished = False  # Codex or OpenCode ended its turn
+        self.result: dict[str, Any] | None = None
+        self.claude_lines: list[Line] = []
+        self.other_lines: list[Line] = []
+        self.plain_lines: list[Line] = []  # every line, until it turns out to be stream-json
+
+    def feed(self, text: str) -> Stream:
+        for line in text.splitlines():
+            if self.kind != "events":
+                self.plain_lines.append([(line, "normal")])
+            line = line.strip()
+            if not line or self.kind == "plain":
+                continue
+            event = _event(line)
+            if event is None:
+                if not self.kind:
+                    self.kind = "plain"  # plain text output
+                continue  # a line cut off while the run is still writing
+            if not self.kind:
+                self.kind, self.plain_lines = "events", []
+            kind = event["type"]
+            self.claude = self.claude or kind in CLAUDE_EVENTS
+            self.finished = self.finished or kind in ("turn.completed", "turn.failed")
+            if kind == "result":
+                self.result = event
+            self.claude_lines += _claude(event)
+            self.other_lines += _other(event)
+        return self
+
+    def _with(self, partial: str) -> Stream:
+        if not partial.strip():
+            return self
+        view = Stream(self.cut)
+        view.__dict__.update(self.__dict__)
+        view.claude_lines, view.other_lines = list(self.claude_lines), list(self.other_lines)
+        view.plain_lines = list(self.plain_lines)
+        return view.feed(partial)
+
+    def _note(self, sections: list[Section]) -> list[Section]:
+        return [Section("Cut", [[(CUT_NOTE, "warn")]]), *sections] if self.cut else sections
+
+    def sections(self, live: bool, partial: str = "") -> list[Section] | None:
+        """Sections for a stream-json log, or None when the log is plain text."""
+        view = self._with(partial)
+        if view.kind != "events":
+            return None
+        if not view.claude:
+            title = "Activity · live" if live and not view.finished else "Activity"
+            activity = list(view.other_lines) or [[("Starting…", "dim")]]
+            return view._note([Section(title, activity, on=live and not view.finished)])
+        result = view.result
+        sections: list[Section] = []
+        if result is not None:
+            sections.append(Section("Summary", _summary(result)))
+        activity = list(view.claude_lines) or [[("Starting…", "dim")]]
+        title = "Activity · live" if live and result is None else "Activity"
+        sections.append(Section(title, activity, on=live and result is None))
+        answer = result.get("result") if result is not None else None
+        if isinstance(answer, str) and answer.strip():
+            kept = answer.splitlines()[:MAX_RESULT_LINES]
+            sections.append(Section("Final answer", [[(line, "normal")] for line in kept]))
+        return view._note(sections)
+
+    def page(self, live: bool, partial: str = "") -> list[Section]:
+        """The sections, or the plain text in one Output section."""
+        found = self.sections(live, partial)
+        if found is not None:
+            return found
+        lines = self._with(partial).plain_lines
+        return self._note([Section("Output", list(lines) or [[("(empty)", "dim")]])])
+
+
+def transcript(text: str, live: bool, cut: bool = False) -> list[Section] | None:
     """Sections for a stream-json log, or None when the log is plain text."""
-    events = _events(text)
-    if events is None:
-        return None
-    if not any(e.get("type") in CLAUDE_EVENTS for e in events):
-        finished = any(e.get("type") in ("turn.completed", "turn.failed") for e in events)
-        title = "Activity · live" if live and not finished else "Activity"
-        activity = _other_activity(events) or [[("Starting…", "dim")]]
-        return [Section(title, activity, on=live and not finished)]
-    result = next((e for e in reversed(events) if e.get("type") == "result"), None)
-    sections: list[Section] = []
-    if result is not None:
-        sections.append(Section("Summary", _summary(result)))
-    activity = _activity(events) or [[("Starting…", "dim")]]
-    title = "Activity · live" if live and result is None else "Activity"
-    sections.append(Section(title, activity, on=live and result is None))
-    if result is not None and isinstance(result.get("result"), str) and result["result"].strip():
-        answer = result["result"].splitlines()[:MAX_RESULT_LINES]
-        sections.append(Section("Final answer", [[(line, "normal")] for line in answer]))
-    return sections
+    return Stream(cut).feed(text).sections(live)

@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from wttr.agentcron import NO_OUTPUT, Client, Job, JobsResult, LogResult, Run
+from wttr.agentcron import NO_OUTPUT, Client, Job, JobsResult, LogResult, LogTail, Run
 from wttr.app import (
     JOBS_EVERY,
     JOBS_EVERY_ACTIVE,
@@ -20,7 +20,9 @@ from wttr.app import (
     describe_cron,
 )
 from wttr.board import Mode
+from wttr.page import layout, plain
 from wttr.storage import Store
+from wttr.transcript import transcript
 
 from helpers import NOW, Clock, FakeClient, InlineExecutor, PendingExecutor
 
@@ -682,3 +684,157 @@ def test_a_question_being_answered_is_still_followed_every_LIVE_EVERY(store: Sto
     clock.t += LIVE_EVERY
     c.tick()
     assert store.questions()[-1].answer == "Because."
+
+
+class GrowingClient(FakeClient):
+    """A running run's log that grows; records the offsets the board asks from."""
+
+    def __init__(self, jobs: JobsResult) -> None:
+        super().__init__(jobs=jobs)
+        self.text = ""
+        self.since: list[int] = []
+        self.fail = False
+
+    def log_tail(self, run_id: str, since: int = 0) -> LogTail:
+        self.since.append(since)
+        if self.fail:
+            return LogTail(error="agentcron did not answer within 5s")
+        self.log_results[run_id] = LogResult(text=self.text)
+        return super().log_tail(run_id, since)
+
+
+STEP = '{"type":"assistant","message":{"content":[{"type":"text","text":"step %d"}]}}\n'
+
+
+def running() -> JobsResult:
+    run = Run("r_2", job="shop-ci", state="running", started_at="2026-12-28T11:45:00Z")
+    return JobsResult((Job("shop-ci", last_state="running", last_run_id="r_2"),), running=(run,))
+
+
+def open_live(store: Store, client: GrowingClient, clock: Clock) -> Controller:
+    c = make(store, client, clock=clock)
+    c.board.set_size(80, 30)
+    c.request_jobs()
+    c.poll()
+    c.handle("o")
+    c.poll()
+    return c
+
+
+def test_a_live_log_reads_only_what_is_new_and_shows_the_same_as_a_full_read(
+    store: Store,
+) -> None:
+    clock, client = Clock(), GrowingClient(running())
+    client.text = STEP % 1 + '{"type":"assistant","mess'  # the run is writing a line
+    c = open_live(store, client, clock)
+    pager = c.board.pager
+    assert pager is not None and pager.live and "Claude  step 1" in pager.lines
+    for i in range(2, 30):
+        client.text = client.text.rsplit("\n", 1)[0] + "\n" + "".join(STEP % i for _ in "ab")
+        clock.t += LIVE_EVERY
+        c.tick()
+        full = transcript(client.text, live=True)
+        assert full is not None and pager.sections == full
+        assert c.board.pager_lines() == layout(full, 80)
+    assert client.since[0] == 0 and client.since == sorted(client.since)
+    assert c._follow is not None and c._follow.offset == len(client.text)
+    assert all(since > 0 for since in client.since[1:])  # later reads ask only for the end
+    shown = pager.sections
+    clock.t += LIVE_EVERY
+    c.tick()
+    assert pager.sections is shown  # nothing new: no parsing, no layout
+
+
+def test_a_live_log_stops_reading_when_the_run_ends_or_the_log_closes(store: Store) -> None:
+    clock, client = Clock(), GrowingClient(running())
+    client.text = STEP % 1
+    c = open_live(store, client, clock)
+    pager = c.board.pager
+    assert pager is not None and pager.live
+    client.text += '{"type":"result","subtype":"success","result":"Done."}\n'
+    client.jobs = JobsResult((Job("shop-ci", last_state="succeeded", last_run_id="r_2"),))
+    c.request_jobs(force=True)
+    c.poll()
+    clock.t += LIVE_EVERY
+    c.tick()
+    assert not pager.live and pager.sections[0].title == "Summary"
+    reads = len(client.since)
+    clock.t += LIVE_EVERY * 5
+    c.tick()
+    assert len(client.since) == reads
+    c.handle("q")  # close the log
+    c.tick()
+    assert c._follow is None  # what was read is let go
+
+
+def test_a_closed_live_log_is_no_longer_read(store: Store) -> None:
+    clock, client = Clock(), GrowingClient(running())
+    client.text = STEP % 1
+    c = open_live(store, client, clock)
+    c.handle("q")
+    reads = len(client.since)
+    for _ in range(5):
+        clock.t += LIVE_EVERY
+        c.tick()
+    assert len(client.since) == reads and c._follow is None
+
+
+def test_a_live_log_keeps_its_page_through_a_failed_read(store: Store) -> None:
+    clock, client = Clock(), GrowingClient(running())
+    client.text = STEP % 1
+    c = open_live(store, client, clock)
+    pager = c.board.pager
+    assert pager is not None
+    client.fail, client.text = True, client.text + STEP % 2
+    clock.t += LIVE_EVERY
+    c.tick()
+    assert "Claude  step 1" in pager.lines and "Claude  step 2" not in pager.lines
+    assert pager.live and not c.board.message.startswith("Log unavailable")
+    client.fail = False
+    clock.t += LIVE_EVERY
+    c.tick()
+    assert "Claude  step 2" in pager.lines
+
+
+def test_a_live_log_cut_at_its_start_says_so(store: Store) -> None:
+    clock, client = Clock(), GrowingClient(running())
+    client.text = "".join(STEP % i for i in range(30_000))
+    c = open_live(store, client, clock)
+    pager = c.board.pager
+    assert pager is not None and pager.sections[0].title == "Cut"
+    assert "Claude  step 29999" in pager.lines and "Claude  step 0" not in pager.lines
+
+
+def test_a_read_that_finishes_late_is_not_shown(store: Store) -> None:
+    class Later(InlineExecutor):
+        def __init__(self) -> None:
+            self.held: list[Any] = []
+
+        def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+            if getattr(self, "hold", False):
+                from concurrent.futures import Future
+
+                future: Future[Any] = Future()
+                self.held.append((future, fn))
+                return future
+            return super().submit(fn, *args, **kwargs)
+
+    clock, client, executor = Clock(), GrowingClient(running()), Later()
+    client.text = STEP % 1
+    c = make(store, client, executor=executor, clock=clock)
+    c.board.set_size(80, 30)
+    c.request_jobs()
+    c.poll()
+    c.handle("o")
+    c.poll()
+    executor.hold = True  # type: ignore[attr-defined]
+    c._fetch_log("r_2", refresh=True)
+    client.text += STEP % 2
+    c._fetch_log("r_2", refresh=True)
+    (first, read1), (second, read2) = executor.held
+    second.set_result(read2())  # the newer read runs first ...
+    first.set_result(read1())  # ... and the older one finishes after it
+    c.poll()
+    pager = c.board.pager
+    assert pager is not None and "Claude  step 2" in pager.lines
+    assert [line for line in plain(pager.sections[-1]) if "step" in line][-1].endswith("step 2")
