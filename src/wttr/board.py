@@ -24,15 +24,25 @@ LEGACY_SUFFIX = "-cards"  # runners made before tickets were called tickets
 def worker_job(project: str, jobs: JobsResult | None = None) -> str:
     """A project's ticket runner: the never-firing agentcron job that runs started tickets.
 
-    With the job list, a runner still named <project>-cards (not yet imported again) counts.
+    With the job list, a runner still named <project>-cards (not yet imported again) counts,
+    and so does the one runner that runs in the project's folder under another name.
     """
     if not project:
         return ""
     name = f"{project}{WORKER_SUFFIX}"
     legacy = f"{project}{LEGACY_SUFFIX}"
-    if jobs is not None and jobs.get(name) is None and jobs.get(legacy) is not None:
+    if jobs is None or jobs.get(name) is not None:
+        return name
+    if jobs.get(legacy) is not None:
         return legacy
-    return name
+    # Tickets carry the folder's name; wttr.json may name the project otherwise (folder
+    # vacanseek_v2, project "vacanseek": runner vacanseek-tickets). The runner is the one
+    # that runs in this folder.
+    here = sorted(
+        j.name for j in jobs.jobs
+        if j.project == project and j.name.endswith((WORKER_SUFFIX, LEGACY_SUFFIX))
+    )  # fmt: skip
+    return here[0] if len(here) == 1 else name
 
 
 ASK_JOB = "wttr-ask"  # wttr's own job that answers questions (a)

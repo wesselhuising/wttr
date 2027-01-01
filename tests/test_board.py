@@ -689,3 +689,26 @@ def test_s_starts_on_the_schedule_chosen_in_up_next(board: Board) -> None:
     press(board, "s")
     rows = board.list_rows()
     assert board.listing is not None and rows[board.listing.row].job == board.selected_job
+
+
+def test_a_project_named_otherwise_than_its_folder_finds_its_runner() -> None:
+    from wttr.board import worker_job
+
+    jobs = JobsResult(
+        (
+            Job("vacanseek-tickets", repo="/u/vacanseek_v2"),
+            Job("vacanseek-scraper", repo="/u/vacanseek_v2"),
+            Job("vacanseek-landing-tickets", repo="/u/vacanseek-landing"),
+        )
+    )
+    assert worker_job("vacanseek_v2", jobs) == "vacanseek-tickets"
+    assert worker_job("vacanseek-landing", jobs) == "vacanseek-landing-tickets"
+    # No runner in that folder yet: the name a new one gets.
+    assert worker_job("shop", jobs) == "shop-tickets"
+
+
+def test_starting_a_ticket_uses_the_runner_of_its_folder() -> None:
+    board = Board()
+    board.set_jobs(JobsResult((Job("vacanseek-tickets", repo="/u/vacanseek_v2"),)))
+    board.set_tasks([task(1, "Scrape faster", "todo", project="vacanseek_v2")])
+    assert isinstance(board._start(board.tasks[0], ask=False), StartTicket)
