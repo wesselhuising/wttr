@@ -265,6 +265,14 @@ something, but only while it is open. `wttr serve` does the same without the boa
 every 30 seconds it starts the runner of each project with queued tickets, starts
 wttr-ask while questions wait, and keeps their answers.
 
+**Failed runs.** When a run fails because the agent CLI could not reach its API (a
+dropped connection, a proxy's certificate, an overloaded API, a rate limit), `wttr serve`
+queues its tickets again and starts the job again after 1, 2, 4, 8 … minutes, never more
+than an hour apart, up to 12 tries; a good run ends it. It keeps count across restarts.
+Any other failure hands the run's tickets back to you with the reason (`S` starts them
+again), instead of leaving them "working". A question whose run could not reach the API
+is asked again.
+
 ```sh
 wttr service install      # keep it running: a launchd agent (macOS) or systemd user unit
 wttr service status

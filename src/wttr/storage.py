@@ -629,6 +629,30 @@ class Store:
         )
         return int(row.fetchone()[0])
 
+    def release_run(self, run_id: str, note: str, *, again: bool) -> list[Task]:
+        """Tickets a failed run left as working: queued for the runner again (again), or back
+        to the owner, with a note saying why."""
+        with self._tx():
+            rows = self._db.execute(
+                "SELECT id FROM tasks WHERE agent = 'working' AND run_id = ?", (_name(run_id),)
+            ).fetchall()
+        released = []
+        for row in rows:
+            status, agent = ("todo", "queued") if again else ("inbox", "waiting")
+            released.append(
+                self.comment(int(row["id"]), note, author="wttr", status=status, agent=agent)
+            )
+        return released
+
+    def requeue_question(self, question_id: int) -> Question:
+        """A question whose run failed on a network error waits for the next run again."""
+        with self._tx():
+            self._question(question_id)
+            self._db.execute(
+                "UPDATE questions SET state = 'queued', run_id = '' WHERE id = ?", (question_id,)
+            )
+            return self._question(question_id)
+
     def queued_projects(self) -> set[str]:
         """Projects with tickets waiting for their ticket runner."""
         rows = self._db.execute("SELECT DISTINCT project FROM tasks WHERE agent = 'queued'")
