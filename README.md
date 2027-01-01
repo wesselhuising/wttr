@@ -168,8 +168,8 @@ only you can read and passes it to the runs.
 
 | Key | |
 |---|---|
-| `a` | **ask wttr**: a new chat with wttr and a box to type in (paste a whole plan: its lines are kept); wttr's own job answers live, without leaving the board (see below) |
-| `A` | **your chats with wttr**, the latest first: `enter` opens one to read it or ask on in it, `n` starts a new one |
+| `a` | **ask wttr**: a box to type in (paste a whole plan: its lines are kept) with your earlier chats under it. `tab` moves between the box and the chats: `enter` on a chat continues it, `n` starts a new one. wttr's own job answers live, without leaving the board (see below) |
+| `A` | the same, with the chats chosen |
 | `d` | close a ticket (to Done) |
 | `h/l`, `j/k` | column, ticket |
 | `H/L` | move a ticket; into To do starts an agent on it |
@@ -213,8 +213,9 @@ running.
 Press `a`, type or paste a question and press enter. You stay on the board: the chat opens
 and the answer comes in live.
 
-- **Chats:** every `a` on the board starts a new chat. In a chat, `a` asks on in it, `n`
-  starts another one, and `c` (or `A` on the board) lists them all, the latest first. Each
+- **Chats:** `a` opens the box for a new chat, with your earlier chats under it; `tab`
+  moves to them and `enter` continues one. In a chat, `a` asks on in it, `n` starts
+  another one and `c` goes to the list. Each
   run starts fresh and gets its chat's earlier questions and answers (up to 20), so
   follow-ups work and chats never mix.
 - **Paste a whole plan or log:** a paste keeps its lines and never sends half of it. A
@@ -229,12 +230,18 @@ and the answer comes in live.
 - **For a new feature,** it files a ticket with what to build, for the ticket runner.
 
 The answers come from `wttr-ask`, a job wttr makes for itself on first use. You see the
-file and press `y` to create it. Like a ticket runner, it never fires on its own: each
-question starts a run. That run can read the project folders, agentcron's schedules and
-logs, and the board. It can manage tickets and edit `wttr.json` files. It can't run,
-pause or change jobs, or push. `↑` in the question box reopens the conversation, and `o`
-opens the full log of the run that is answering. From a terminal, `wttr ask "question"`
-queues a question the same way.
+file and press `y` to create it (and again when wttr updates it). Like a ticket runner, it
+never fires on its own: each question starts a run. It runs in Claude's **auto**
+permission mode, so it can do what you ask: look anything up, change code in a project,
+write a skill, set up a new project in the folders your projects live in, handle tickets.
+Each action is checked by Claude's automatic review, never skipped. Every run is told
+where things live: the schedules' job files, each project's folder, `wttr.json` and
+skills, and wttr's settings. What stays out of reach: writing agentcron jobs (agentcron
+refuses that inside a run: it edits `wttr.json` and you press `y` to import the plan),
+running or pausing schedules (it tells you the key), your `~/.claude`, `sudo`, `rm -rf`
+and force pushes. `↑` in the question box reopens the chat, and `o` opens the full log of
+the run that is answering. From a terminal, `wttr ask "question"` queues a question the
+same way (`--chat N` continues a chat).
 
 `wttr chat` opens your agent CLI (claude, codex, opencode or gemini) as an ordinary
 interactive session that starts with the same picture of the board. Use it for longer

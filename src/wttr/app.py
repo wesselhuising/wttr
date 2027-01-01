@@ -1026,7 +1026,8 @@ class Controller:
             self.open_conversation()
             board.update_conversation(self._conversation(None), "")
             if effect.typing:
-                board.mode, board.input = Mode.ASK, ""
+                board.mode, board.input, board.ask_focus = Mode.ASK, "", "box"
+                board.chats = self.store.chats()
         elif isinstance(effect, OpenChats):
             chats = self.store.chats()
             if not chats:
@@ -1036,9 +1037,11 @@ class Controller:
                 board.mode, board.input = Mode.ASK, ""
                 board.message = "No chats yet: ask something"
                 return
-            board.chats = chats
+            self.open_conversation()
+            board.update_conversation(self._conversation(None), "")
+            board.chats, board.input = chats, ""
             board.chat_row = next((i for i, c in enumerate(chats) if c.id == board.chat), 0)
-            board.mode = Mode.CHATS
+            board.mode, board.ask_focus = Mode.ASK, "chats"
         elif isinstance(effect, ImportChanges):
             repos = list(board.imports)
             board.message = "Importing…"

@@ -716,7 +716,6 @@ def test_starting_a_ticket_uses_the_runner_of_its_folder() -> None:
 
 def test_chats_new_follow_up_and_the_list(board: Board) -> None:
     from wttr.board import OpenChats
-    from wttr.storage import Chat
 
     assert press(board, "A") == [OpenChats()]
     board.chat = 7  # showing chat 7
@@ -726,15 +725,29 @@ def test_chats_new_follow_up_and_the_list(board: Board) -> None:
     assert press(board, "enter") == [AskQuestion("ok", 7)]  # a follows up in this chat
     assert press(board, "n") == [OpenAsk(typing=True, chat=0)] and board.chat == 0
     assert press(board, "c") == [OpenChats()]
+
+
+def test_tab_moves_between_the_box_and_the_chats_under_it(board: Board) -> None:
+    from wttr.storage import Chat
+
+    board.mode, board.input, board.chat = Mode.ASK, "", 0
+    press(board, "tab")
+    assert board.ask_focus == "box" and board.message == "No earlier chats yet"
     board.chats = [
         Chat(9, "newest", 1, "answered", "", ""),
         Chat(7, "older", 3, "answered", "", ""),
     ]
-    board.mode, board.chat_row = Mode.CHATS, 0
-    press(board, "j")
-    assert press(board, "enter") == [OpenAsk(chat=7)] and board.chat == 7
-    board.mode = Mode.CHATS
-    assert press(board, "n") == [OpenAsk(typing=True, chat=0)]
-    board.mode = Mode.CHATS
-    press(board, "esc")
-    assert board.mode is Mode.PAGER
+    press(board, "h", "i")
+    assert board.input == "hi"
+    press(board, "tab")
+    assert board.ask_focus == "chats" and board.chat_row == 0
+    assert press(board, "j") == [None] and board.input == "hi"  # j moves, it is not typed
+    assert press(board, "enter") == [OpenAsk(typing=True, chat=7)]  # continue chat 7
+    assert board.chat == 7 and board.ask_focus == "box" and board.mode is Mode.ASK
+    press(board, "tab")
+    assert board.chat_row == 1  # the chat being continued is the one chosen
+    assert press(board, "n") == [OpenAsk(typing=True, chat=0)] and board.chat == 0
+    press(board, "tab", "tab")
+    assert board.ask_focus == "box"
+    press(board, "tab", "esc")
+    assert board.mode is not Mode.ASK

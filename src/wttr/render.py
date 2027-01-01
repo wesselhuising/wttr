@@ -72,7 +72,7 @@ TICKET_PAGER_HINTS = (
     ("o", "run log"),
     ("q", "back"),
 )
-ASK_HINTS = (("⏎", "ask"), ("esc", "close"), ("↑", "conversation"))
+ASK_HINTS = (("⏎", "ask"), ("tab", "your chats"), ("esc", "close"), ("↑", "this chat"))
 CONVERSATION_HINTS = (
     ("a", "ask in this chat"), ("n", "new chat"), ("c", "chats"), ("enter", "links / copy"),
     ("y", "import changes"), ("o", "run log"), ("j/k", "scroll"), ("q", "back"),
@@ -372,15 +372,17 @@ def _ticket_lines(
     seen = f" ×{task.seen}" if compact and task.seen > 1 else ""
     meta, tag = ("sel_meta", "sel_tag") if on else ("dim", "tag")
     info: Row = [(f"#{task.id} ", meta)]
-    if task.agent in AGENT_LABELS:
+    # The project first, so a narrow column never cuts it off.
+    if task.project:
+        info += [(task.project, tag), (" · ", meta)]
+    # Everything in the Inbox waits for you (to To do, or away): "needs you" says nothing there.
+    if task.agent in AGENT_LABELS and not (task.status == "inbox" and task.agent == "waiting"):
         mark = "●"
         if task.agent == "working" and now is not None:
             mark = SPINNER[int(now.timestamp() * 4) % len(SPINNER)]
         info += [(f"{mark} {AGENT_LABELS[task.agent]}", "warn"), (" · ", meta)]
     if task.until and task.status != "done":
         info += [(f"◷ later, {task.until}", "accent"), (" · ", meta)]
-    if task.project:
-        info += [(task.project, tag), (" · ", meta)]
     info.append((ticket_meta(task), meta))
     if comments:
         info.append((f" · ✎{comments}", meta))
@@ -673,11 +675,9 @@ def _footer(board: Board) -> Row:
     if board.message:
         return _row(width, (f" {board.message}", "warn"))
     if board.mode is Mode.ASK:
-        return _hints(width, ASK_HINTS)
+        return _hints(width, CHATS_HINTS if board.ask_focus == "chats" else ASK_HINTS)
     if board.mode is Mode.LINKS:
         return _hints(width, LINKS_HINTS)
-    if board.mode is Mode.CHATS:
-        return _hints(width, CHATS_HINTS)
     if board.mode is Mode.PAGER:
         pager = board.pager
         if pager is not None and pager.ask:
@@ -745,41 +745,44 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
     while len(rows) < height - 1:
         rows.append(_row(width))
     if board.mode is Mode.ASK:
-        _overlay(rows, _ask_box(board), width)
+        _overlay(rows, _ask_box(board, height, now), width)
     if board.mode is Mode.LINKS:
         _overlay(rows, _links_box(board, height), width)
-    if board.mode is Mode.CHATS:
-        _overlay(rows, _chats_box(board, height, now), width)
     rows.append(_footer(board))
     return rows[:height]
 
 
-CHATS_HINTS = (("enter", "open"), ("n", "new chat"), ("j/k", "choose"), ("esc", "back"))
+CHATS_HINTS = (
+    ("enter", "continue this chat"), ("n", "new chat"), ("j/k", "choose"),
+    ("tab", "back to the box"), ("esc", "close"),
+)  # fmt: skip
 CHAT_STATES = {"queued": "waiting", "answering": "answering…", "failed": "no answer"}
 
 
-def _chats_box(board: Board, height: int, now: dt.datetime) -> list[Row]:
-    """A: every chat with wttr, the latest first; enter opens one, n starts a new one."""
-    inner = max(30, min(100, board.width - 8) - 4)
-    room = max(3, height - 8)
-    top = max(0, board.chat_row - room + 1)
-    body: list[Row] = [[(" ", "normal")]]
+def _chat_rows(board: Board, inner: int, room: int, now: dt.datetime) -> list[Row]:
+    """The chats under the question box, the latest first; tab moves the focus here."""
+    focus = board.ask_focus == "chats"
+    top = max(0, board.chat_row - room + 1) if focus else 0
+    rows: list[Row] = []
     for index, chat in enumerate(board.chats[top : top + room], start=top):
-        on = index == board.chat_row
+        on = focus and index == board.chat_row
+        current = chat.id == board.chat
         last = parse_time(chat.last_at)
         when = relative(last, now) if last else ""
         state = CHAT_STATES.get(chat.state, "")
         meta = f"{chat.questions} asked · {when}" + (f" · {state}" if state else "")
         title_room = max(8, inner - 4 - text_width(meta))
-        body.append([
+        rows.append([
             (" ", "normal"),
-            ("› " if on else "  ", "accent"),
+            ("› " if on else ("• " if current else "  "), "accent"),
             (pad(fit(clean_line(chat.title), title_room - 1), title_room),
              "selected" if on else "normal"),
             (meta, "sel_meta" if on else "dim"),
         ])  # fmt: skip
-    body.append([(" ", "normal")])
-    return _box(inner + 4, f"Chats with wttr · {len(board.chats)}", body, on=True)
+    hidden = len(board.chats) - top - len(rows)
+    if hidden > 0:
+        rows.append([(" ", "normal"), (f"  +{hidden} more: j/k scrolls", "dim")])
+    return rows
 
 
 LINKS_HINTS = (("enter", "open / copy"), ("c", "copy the link"), ("j/k", "choose"), ("esc", "back"))
@@ -809,8 +812,8 @@ def _links_box(board: Board, height: int) -> list[Row]:
 ASK_LINES = 4  # rows of typed text the question box shows
 
 
-def _ask_box(board: Board) -> list[Row]:
-    """The question box: a framed modal with the text being typed."""
+def _ask_box(board: Board, height: int = 40, now: dt.datetime | None = None) -> list[Row]:
+    """The question box, and your earlier chats under it (tab switches between them)."""
     inner = max(10, min(90, board.width - 8) - 4)
     typed = [row for line in (board.input + "▏").split("\n") for row in wrap(line, inner)]
     shown = typed[-ASK_LINES:]
@@ -823,8 +826,16 @@ def _ask_box(board: Board) -> list[Row]:
         hint = f"{lines} lines, {len(board.input)} characters · enter asks, esc cancels"
     title = f"Ask wttr · chat {board.chat}" if board.chat else "Ask wttr · new chat"
     body += [[(" ", "normal"), (hint, "dim")]]
-    framed = _box(inner + 4, title, body, on=True)
+    typing = board.ask_focus != "chats"
+    framed = _box(inner + 4, title, body, on=typing)
     margin: Row = [(" " * (inner + 4), "normal")]
+    room = height - len(framed) - 8
+    if board.chats and room >= 3:
+        chats = _chat_rows(board, inner, min(12, room), now or dt.datetime.now(dt.timezone.utc))
+        label = f"Your chats · {len(board.chats)} · " + (
+            "enter continues one" if not typing else "tab to choose"
+        )
+        framed += _box(inner + 4, label, [[(" ", "normal")], *chats], on=not typing)
     return [margin, *framed, margin]
 
 

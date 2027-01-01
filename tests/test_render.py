@@ -309,8 +309,9 @@ def test_ticket_badges_and_comment_count() -> None:
     ]
     board.comment_counts = {1: 3}
     out = text(render(board, NOW))
-    assert "● needs you · shop · by hand · ✎3" in out
-    assert "working · shop" in out
+    assert "#1 shop · by hand · ✎3" in out  # in the Inbox: the project, no "needs you"
+    assert "needs you" not in out
+    assert "#2 shop · " in out and "working · by hand" in out  # the project comes first
     board.handle_key("c")
     board.input = "x" * 500
     footer = text(render(board, NOW)).splitlines()[-1]
