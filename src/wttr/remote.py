@@ -12,6 +12,7 @@ in the clear and never appears in a process list.
 from __future__ import annotations
 
 import dataclasses
+import http.client
 import json
 import os
 import socket
@@ -62,8 +63,10 @@ def _make(cls: type[T], data: Mapping[str, Any]) -> T:
 class Http:
     def __init__(self, base: str, token: str) -> None:
         self.base, self._token = base.rstrip("/"), token
+        self.requests = 0  # made so far: tells whether anything happened in between
 
     def call(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any:
+        self.requests += 1
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method)  # noqa: S310
         req.add_header("Authorization", f"Bearer {self._token}")
@@ -78,7 +81,8 @@ class Http:
             except (ValueError, AttributeError):
                 message = ""
             raise RemoteError(message or f"HTTP {err.code}") from None
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+            # HTTPException: a response cut off midway (IncompleteRead) or garbled
             reason = getattr(exc, "reason", exc)
             raise RemoteError(f"wttr serve at {self.base} did not answer: {reason}") from None
 
@@ -88,6 +92,11 @@ class RemoteStore:
 
     def __init__(self, http: Http) -> None:
         self.http = http
+        # The comment counts that came with the last whole /tickets, for the comment_counts()
+        # the board makes right after tasks(): /tickets is big, so it is fetched once.
+        self._counts: tuple[int, dict[int, int]] | None = None
+        # The last ticket fetched: opening one asks get, sightings and comments in a row.
+        self._last: tuple[int, int, dict[str, Any]] | None = None
         self._version = 0
 
     def data_version(self) -> int:
@@ -100,20 +109,33 @@ class RemoteStore:
     ) -> list[Task]:
         query = {k: v for k, v in (("status", status), ("project", project)) if v is not None}
         rows = self.http.call("GET", "/tickets" + (f"?{urlencode(query)}" if query else ""))
+        if not query:
+            self._counts = (self.http.requests, self._count(rows))
         tasks = [_make(Task, row) for row in rows]
         return [t for t in tasks if job is None or t.job == job]
 
+    @staticmethod
+    def _count(rows: list[dict[str, Any]]) -> dict[int, int]:
+        return {int(row["id"]): int(row.get("comments", 0)) for row in rows}
+
     def comment_counts(self) -> dict[int, int]:
-        return {
-            int(row["id"]): int(row.get("comments", 0)) for row in self.http.call("GET", "/tickets")
-        }
+        kept, self._counts = self._counts, None
+        if kept is not None and kept[0] == self.http.requests:  # no request since, no write
+            return kept[1]
+        return self._count(self.http.call("GET", "/tickets"))
 
     def _one(self, task_id: int) -> dict[str, Any] | None:
+        last = self._last
+        if last is not None and last[:2] == (int(task_id), self.http.requests):
+            return last[2]  # no request since, no write
         try:
             data = self.http.call("GET", f"/tickets/{int(task_id)}")
         except RemoteError:
             return None
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        self._last = (int(task_id), self.http.requests, data)
+        return data
 
     def get(self, task_id: int) -> Task | None:
         data = self._one(task_id)

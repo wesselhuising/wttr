@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import socketserver
+import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -178,3 +180,74 @@ def test_local_api_client_drafts_jobs_locally(monkeypatch: pytest.MonkeyPatch) -
         "drafted wttr-ask",
         "",
     )
+
+
+def test_comment_counts_come_with_the_same_tickets_call(
+    server: tuple[Http, FakeClient, Path],
+) -> None:
+    http, _, _ = server
+    paths: list[str] = []
+    real = http.call
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        paths.append(f"{method} {path}")
+        return real(method, path, body)
+
+    http.call = call  # type: ignore[method-assign]
+    store = RemoteStore(http)
+    c = board(http)  # its first reload: one /tickets for the tickets and their counts
+    assert paths.count("GET /tickets") == 1
+    c.store.comment(2, "hi")
+    c.reload()
+    assert paths.count("GET /tickets") == 2 and c.board.comment_counts == {1: 0, 2: 1}
+    # Anything in between (here a comment) means the counts are fetched again, fresh.
+    store.tasks()
+    store.comment(1, "also")
+    assert store.comment_counts() == {1: 1, 2: 1}
+    assert store.comment_counts() == {1: 1, 2: 1}  # used once, then fetched
+    assert paths.count("GET /tickets") == 5
+
+
+class CutOff(socketserver.BaseRequestHandler):
+    """Promises a long body and closes halfway: a dropped connection."""
+
+    def handle(self) -> None:
+        self.request.recv(65536)
+        self.request.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n[{"id": 1')
+
+
+def test_a_response_cut_off_midway_is_an_error_not_a_crash() -> None:
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), CutOff)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        http = Http(f"http://127.0.0.1:{srv.server_address[1]}", "tok")
+        store = RemoteStore(http)
+        with pytest.raises(RemoteError, match="did not answer"):
+            store.tasks()
+        assert store.questions() == [] and store.get(1) is None and store.comments(1) == []
+        assert RemoteClient(http).list_jobs().error
+        c = board(http)  # the board starts and says so instead of crashing
+        assert c.board.message.startswith("Tickets unavailable")
+        c.tick()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_opening_a_ticket_fetches_it_once(server: tuple[Http, FakeClient, Path]) -> None:
+    http, _, _ = server
+    paths: list[str] = []
+    real = http.call
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        paths.append(f"{method} {path}")
+        return real(method, path, body)
+
+    http.call = call  # type: ignore[method-assign]
+    c = board(http)
+    c.handle("enter")
+    assert paths.count("GET /tickets/2") == 1
+    assert c.board.pager is not None and c.board.pager.task_id == 2
+    c.store.comment(2, "new")  # a request in between: the next look fetches again
+    assert [x.body for x in c.store.comments(2)] == ["new"]
+    assert paths.count("GET /tickets/2") == 2
