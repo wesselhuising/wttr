@@ -94,15 +94,18 @@ def test_next_text_has_board_history_and_question(store: Store) -> None:
     old = store.ask("first?")
     store.claim_question("r_1")
     store.answer_question(old.id, "yes")
-    new = store.ask("second?")
+    new = store.ask("second?", old.chat)  # the same chat
+    other = store.ask("another chat?")
     text = next_text([task(1, "a ticket")], None, store.questions(), new, "now")
     assert "# The board now" in text and "#1 [inbox]" in text
     assert "Owner: first?\nYou: yes" in text
+    assert "another chat" not in text  # a chat sees only its own history
+    assert "first?" not in next_text([], None, store.questions(), other, "now")
     assert text.rstrip().endswith("## The question\nsecond?")
 
 
 def test_conversation_page(store: Store) -> None:
-    assert "Press a" in conversation([], None)[0].lines[0][0][0]
+    assert "press a" in conversation([], None)[0].lines[0][0][0]
     a, b, c = store.ask("one"), store.ask("two"), store.ask("three")
     store.claim_question("r_1")
     store.answer_question(a.id, "answer one")

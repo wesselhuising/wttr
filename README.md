@@ -168,7 +168,8 @@ only you can read and passes it to the runs.
 
 | Key | |
 |---|---|
-| `a` | **ask wttr**: opens your conversation with wttr and a box to type in; wttr's own job answers live, without leaving the board (see below). Closed it? `a` brings it back, answers and all |
+| `a` | **ask wttr**: a new chat with wttr and a box to type in (paste a whole plan: its lines are kept); wttr's own job answers live, without leaving the board (see below) |
+| `A` | **your chats with wttr**, the latest first: `enter` opens one to read it or ask on in it, `n` starts a new one |
 | `d` | close a ticket (to Done) |
 | `h/l`, `j/k` | column, ticket |
 | `H/L` | move a ticket; into To do starts an agent on it |
@@ -209,8 +210,15 @@ running.
 
 ### Ask wttr
 
-Press `a`, type a question and press enter. You stay on the board: the conversation opens
+Press `a`, type or paste a question and press enter. You stay on the board: the chat opens
 and the answer comes in live.
+
+- **Chats:** every `a` on the board starts a new chat. In a chat, `a` asks on in it, `n`
+  starts another one, and `c` (or `A` on the board) lists them all, the latest first. Each
+  run starts fresh and gets its chat's earlier questions and answers (up to 20), so
+  follow-ups work and chats never mix.
+- **Paste a whole plan or log:** a paste keeps its lines and never sends half of it. A
+  question holds up to 20,000 characters.
 
 - **Ask about anything wttr can see:** "why did last night's traffic-growth run fail?",
   "what is waiting on me?", "which schedules use Cogny?".

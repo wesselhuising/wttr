@@ -71,6 +71,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ask.add_argument("question", nargs="?", default="")
     ask.add_argument("--next", action="store_true", help="claim the oldest queued question")
+    ask.add_argument(
+        "--chat", type=int, default=0, metavar="N", help="continue chat N (default: a new chat)"
+    )
     chat = sub.add_parser(
         "chat",
         help="ask wttr: an agent session that knows the board (a in the board)",
@@ -461,19 +464,20 @@ def cmd_ask(args: argparse.Namespace, store: Store) -> int:
             print("No questions waiting.")
             return 0
         now = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M, UTC%z")
-        text = next_text(store.tasks(), client.list_jobs(), store.questions(), question, now)
+        history = store.questions(limit=50, chat=question.chat)
+        text = next_text(store.tasks(), client.list_jobs(), history, question, now)
         sys.stdout.write(text)
         return 0
     if not args.question.strip():
         print(f"{PROG}: say what you want to ask, or use --next", file=sys.stderr)
         return 2
-    question = store.ask(args.question)
+    question = store.ask(args.question, args.chat)
     started = client.run_now(JOB)
     if started.error:
         print(f"Asked #{question.id}, but {JOB} did not start ({clean_line(started.error)}).")
         print("Press a in the board once to set it up.")
         return 1
-    print(f"Asked #{question.id}; the answer shows in the board (a).")
+    print(f"Asked #{question.id} in chat {question.chat}; the answer shows in the board (A).")
     return 0
 
 

@@ -132,7 +132,7 @@ def test_questions(setup: tuple[api.Api, FakeClient, Path]) -> None:
     _, q = call(a, "POST", "/questions", {"question": "what ran today?"})
     assert q["state"] == "queued"
     assert [x["question"] for x in call(a, "GET", "/questions")[1]] == ["what ran today?"]
-    assert call(a, "POST", "/questions", {"question": "x" * 5000})[0] == HTTPStatus.BAD_REQUEST
+    assert call(a, "POST", "/questions", {"question": "x" * 20_001})[0] == HTTPStatus.BAD_REQUEST
 
 
 def test_errors_and_spec(setup: tuple[api.Api, FakeClient, Path]) -> None:

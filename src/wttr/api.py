@@ -123,9 +123,11 @@ ROUTES = (
           "only the whole lines after it (text, partial, offset, restart, cut)",
           "run_log", query=("since",)),
     Route("POST", "/runs/{id}/cancel", "Cancel a run", "cancel_run"),
-    Route("GET", "/questions", "Questions asked to wttr and their answers", "questions"),
-    Route("POST", "/questions", "Ask wttr something; wttr-ask answers it", "ask",
-          body=("question",)),
+    Route("GET", "/questions", "Questions asked to wttr and their answers", "questions",
+          query=("chat",)),
+    Route("POST", "/questions", "Ask wttr something (chat: continue that chat; none starts "
+          "a new one); wttr-ask answers it", "ask", body=("question", "chat")),
+    Route("GET", "/chats", "Chats with wttr, the latest first", "chats"),
 )  # fmt: skip
 
 
@@ -392,15 +394,25 @@ class Api:
         return _action(self.client.cancel(_run_id(r.params["id"])))
 
     def questions(self, r: Request) -> Any:
+        chat = r.query.get("chat", "0")
+        if not chat.isdigit():
+            raise ApiError(HTTPStatus.BAD_REQUEST, "chat: a number")
         with self._store() as store:
-            return [asdict(q) for q in store.questions()]
+            return [asdict(q) for q in store.questions(chat=int(chat))]
+
+    def chats(self, r: Request) -> Any:
+        with self._store() as store:
+            return [asdict(c) for c in store.chats()]
 
     def ask(self, r: Request) -> Any:
         question = _text(r.body, "question", required=True)
         if len(question) > MAX_QUESTION:
             raise ApiError(HTTPStatus.BAD_REQUEST, f"question: at most {MAX_QUESTION} characters")
+        chat = r.body.get("chat", 0)
+        if not isinstance(chat, int) or isinstance(chat, bool) or chat < 0:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "chat: a number")
         with self._store() as store:
-            return asdict(store.ask(question))
+            return asdict(store.ask(question, chat))
 
     # -- dispatch -------------------------------------------------------------------------------
 

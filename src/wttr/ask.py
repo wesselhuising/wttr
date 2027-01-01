@@ -22,12 +22,12 @@ from .editing import FileChange, Proposal
 from .manifest import FILE as MANIFEST
 from .manifest import LIVE, LOOK, NEVER, PLACEHOLDER, mcp_rule
 from .page import Section, text_lines
-from .sanitize import clean_line, clean_text
+from .sanitize import clean_text
 from .storage import Question, Task
 
 JOB = ASK_JOB
 TIMEOUT = "20m"
-HISTORY = 6  # earlier questions and answers a run sees
+HISTORY = 20  # earlier questions and answers of the same chat a run sees
 HEADER = "# Made by wttr for questions asked in the board (a). wttr rewrites it.\n"
 
 PROMPT = """You are wttr's assistant. The owner asked you a question in the wttr board (a
@@ -147,11 +147,14 @@ def next_text(store_tasks: list[Task], jobs: JobsResult | None, history: list[Qu
               question: Question, now: str) -> str:  # fmt: skip
     """What `wttr ask --next` prints for the run."""
     lines = [snapshot(store_tasks, jobs, now=now)]
-    earlier = [q for q in history if q.id != question.id and q.state == "answered"][-HISTORY:]
+    earlier = [
+        q for q in history
+        if q.id < question.id and q.state == "answered" and q.chat == question.chat
+    ][-HISTORY:]  # fmt: skip
     if earlier:
-        lines.append("## Earlier in this conversation")
+        lines.append("## Earlier in this chat")
         for q in earlier:
-            lines += [f"Owner: {clean_line(q.question)}", f"You: {clean_text(q.answer)}", ""]
+            lines += [f"Owner: {clean_text(q.question)}", f"You: {clean_text(q.answer)}", ""]
     lines += ["## The question", clean_text(question.question)]
     return "\n".join(lines) + "\n"
 
@@ -188,8 +191,9 @@ def conversation(
 ) -> list[Section]:
     """The conversation page: each question, then its answer, or the run answering it."""
     if not questions:
-        hint = "Press a and ask about the projects, schedules or tickets, or what to change."
-        return [Section("Ask wttr", [[(hint, "dim")]])]
+        hint = "A new chat: press a and ask about the projects, schedules or tickets, or what to "
+        hint += "change. c shows your other chats."
+        return [Section("Ask wttr · new chat", [[(hint, "dim")]])]
     sections: list[Section] = []
     for q in questions[-SHOWN:]:
         sections.append(Section(f"You · #{q.id} · {when(q.created_at)}", text_lines(q.question)))
