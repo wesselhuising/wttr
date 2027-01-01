@@ -276,6 +276,11 @@ class Store:
             raise
         self._db.execute("COMMIT")
 
+    def data_version(self) -> int:
+        """Changes when another connection commits to the database; this connection's own
+        commits leave it alone. Microseconds at any size: the board reloads only on a change."""
+        return int(self._db.execute("PRAGMA data_version").fetchone()[0])
+
     def schema_version(self) -> int:
         return int(self._db.execute("PRAGMA user_version").fetchone()[0])
 

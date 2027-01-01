@@ -26,6 +26,19 @@ def store(tmp_path: Path) -> Iterator[Store]:
         yield s
 
 
+def test_data_version_moves_only_for_other_connections(store: Store) -> None:
+    before = store.data_version()
+    store.add("own write")
+    assert store.data_version() == before  # the board reloads after its own writes itself
+    with Store(store.path) as other:
+        other.add("from a run")
+        seen = other.data_version()
+    after = store.data_version()
+    assert after != before
+    assert store.data_version() == after  # stable until the next outside commit
+    assert seen  # every connection has one
+
+
 def test_new_tasks_go_to_inbox(store: Store) -> None:
     result = store.add("Fix flaky test", "details", project="shop", job="shop-ci", run_id="r1")
     assert result.created
