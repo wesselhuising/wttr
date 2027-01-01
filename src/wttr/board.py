@@ -9,6 +9,7 @@ controller (app.py) carries it out.
 from __future__ import annotations
 
 import enum
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Union
@@ -79,11 +80,49 @@ class Mode(enum.Enum):
     COMMENT = "comment"
     CHANGE = "change"
     ASK = "ask"  # the question box (a)
+    LINKS = "links"  # enter in a page: open one of its links, or copy a message
 
 
 @dataclass(frozen=True)
 class Quit:
     pass
+
+
+@dataclass(frozen=True)
+class OpenUrl:
+    url: str
+
+
+@dataclass(frozen=True)
+class CopyText:
+    text: str
+    what: str
+
+
+@dataclass(frozen=True)
+class Pick:
+    """One choice in the links box: open a link, or copy some text."""
+
+    label: str
+    url: str = ""
+    text: str = ""
+
+
+URL = re.compile(r"https?://[^\s<>\"'`]+")
+TRAILING = ".,;:!?)]}'\""
+
+
+def links_in(lines: list[str]) -> list[str]:
+    """http(s) links in the text, in order, each once; trailing punctuation left off."""
+    found: list[str] = []
+    for line in lines:
+        for match in URL.findall(line):
+            url = match.rstrip(TRAILING)
+            if url.count("(") > url.count(")") and match[len(url) : len(url) + 1] == ")":
+                url += ")"  # a link that ends in its own bracket, like a wiki page
+            if url not in found:
+                found.append(url)
+    return found
 
 
 @dataclass(frozen=True)
@@ -199,7 +238,7 @@ class OpenRuns:
 Effect = Union[
     Quit, Refresh, Move, Delete, Create, OpenDetail, OpenLog, OpenSchedule, RunJob, SetPaused,
     CancelRun, OpenRuns, Undo, AskQuestion, OpenAsk, ImportChanges, AddComment, StartTicket,
-    ProposeChange, ApplyChange, DraftWorker,
+    ProposeChange, ApplyChange, DraftWorker, OpenUrl, CopyText,
 ]  # fmt: skip
 
 
@@ -389,6 +428,8 @@ class Board:
     imports: list[str] = field(default_factory=list)  # repos whose wttr.json an answer changed
     confirm_actions: bool = False  # WTTR_CONFIRM=1: ask y/N before delete, run, cancel, start
     comment_counts: dict[int, int] = field(default_factory=dict)
+    picks: list[Pick] = field(default_factory=list)  # the links box (enter in a page)
+    pick: int = 0
     today: str = ""  # YYYY-MM-DD: tickets parked in Later until after it stay out of the Inbox
     done_since: str = ""  # Done shows tickets closed since this timestamp; '' shows them all
 
@@ -685,8 +726,66 @@ class Board:
             Mode.COMMENT: self._comment_key,
             Mode.CHANGE: self._change_key,
             Mode.ASK: self._ask_key,
+            Mode.LINKS: self._links_key,
         }[self.mode]
         return handler(key)
+
+    TYPING = (Mode.FILTER, Mode.NEW, Mode.COMMENT, Mode.CHANGE, Mode.ASK)
+
+    def paste(self, text: str) -> None:
+        """Pasted text goes into the box being typed in, as text: a newline in it is a space,
+        never enter (which would send a question half-pasted)."""
+        flat = " ".join(text.replace("\r\n", "\n").split("\n"))
+        flat = "".join(ch if ch.isprintable() else " " for ch in flat)
+        if self.mode in self.TYPING:
+            for ch in flat:
+                self._edit(ch, MAX_COMMENT if self.mode is Mode.COMMENT else MAX_QUESTION)
+            if self.mode is Mode.FILTER:
+                self.filter = self.input
+                self._clamp()
+        elif self.listing is not None and self.listing.typing:
+            self.listing.filter += flat
+        else:
+            self.message = "Paste into a box: c comments, a asks, / filters"
+
+    def _open_links(self) -> None:
+        """The links box: this page's links to open, and its messages to copy."""
+        pager = self.pager
+        if pager is None:
+            return
+        picks = [Pick(f"open  {url}", url=url) for url in links_in(pager.lines)]
+        for section in pager.sections[:9]:
+            text = "\n".join(plain(section)).strip()
+            if text:
+                picks.append(Pick(f"copy  {section.title or 'text'}", text=text))
+        everything = "\n\n".join(
+            "\n".join([s.title, *plain(s)]).strip() for s in pager.sections
+        ).strip()
+        if everything:
+            picks.append(Pick("copy  the whole page", text=everything))
+        if not picks:
+            self.message = "Nothing to open or copy here"
+            return
+        self.picks, self.pick, self.mode = picks, 0, Mode.LINKS
+
+    def _links_key(self, key: str) -> Effect | None:
+        """j/k choose, enter opens the link or copies the text, c copies a link, esc back."""
+        picks = self.picks
+        if key in ("j", "down"):
+            self.pick = min(len(picks) - 1, self.pick + 1)
+        elif key in ("k", "up"):
+            self.pick = max(0, self.pick - 1)
+        elif key in ("esc", "q"):
+            self.mode = Mode.PAGER
+        elif key in ("enter", "c", "y") and picks:
+            chosen = picks[self.pick]
+            self.mode = Mode.PAGER
+            if chosen.url and key == "enter":
+                return OpenUrl(chosen.url)
+            if chosen.url:
+                return CopyText(chosen.url, "the link")
+            return CopyText(chosen.text, chosen.label.split("  ", 1)[1])
+        return None
 
     def task(self, task_id: int) -> Task | None:
         return next((t for t in self.tasks if t.id == task_id), None)
@@ -1089,7 +1188,14 @@ class Board:
             self.mode = Mode.NORMAL
             return None
         page = self.pager_height()
-        if key in ("j", "down", "enter"):
+        if key == "enter":
+            self._open_links()
+        elif key.isdigit() and key != "0":
+            links = links_in(pager.lines)
+            if int(key) <= len(links):
+                return OpenUrl(links[int(key) - 1])
+            self.message = f"No link {key} on this page" if links else "No links on this page"
+        elif key in ("j", "down"):
             self._scroll(1)
         elif key in ("k", "up"):
             self._scroll(-1)

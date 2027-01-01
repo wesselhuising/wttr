@@ -7,6 +7,7 @@ import curses
 import datetime as dt
 import locale
 import os
+import sys
 
 from .app import Controller
 from .page import Row
@@ -133,6 +134,60 @@ def _draw(screen: curses.window, rows: list[Row], attrs: dict[str, int]) -> None
     curses.doupdate()
 
 
+PASTE_START, PASTE_END = "[200~", "\x1b[201~"
+MAX_PASTE = 100_000
+
+
+def _pasted(screen: curses.window) -> str | None:
+    """After an ESC: the text of a bracketed paste (ESC [200~ ... ESC [201~), or None, with
+    the keys read so far given back. Terminals send pastes this way once asked to (2004h),
+    so a newline inside a paste is text, not enter."""
+    screen.nodelay(True)
+    seen: list[str] = []
+    try:
+        for _ in PASTE_START:
+            try:
+                ch = screen.get_wch()
+            except curses.error:
+                break
+            if not isinstance(ch, str):
+                seen.append(ch)  # type: ignore[arg-type]
+                break
+            seen.append(ch)
+            if "".join(seen) != PASTE_START[: len(seen)]:
+                break
+        if "".join(str(c) for c in seen) != PASTE_START:
+            for ch in reversed(seen):
+                with contextlib.suppress(curses.error, OverflowError, TypeError):
+                    curses.unget_wch(ch)
+            return None
+        text = ""
+        screen.timeout(500)  # the rest of a paste arrives quickly; never wait for ever
+        while len(text) < MAX_PASTE + len(PASTE_END):
+            try:
+                ch = screen.get_wch()
+            except curses.error:
+                break
+            if isinstance(ch, str):
+                text += ch
+                if text.endswith(PASTE_END):
+                    return text[: -len(PASTE_END)]
+        return text[:MAX_PASTE]
+    finally:
+        screen.timeout(250)
+
+
+def _key(screen: curses.window, controller: Controller, raw: int | str) -> None:
+    if raw == "\x1b":
+        text = _pasted(screen)
+        if text is not None:
+            controller.paste(text)
+            return
+    name = key_name(raw)
+    if name is not None:
+        controller.handle(name)
+
+
 def _loop(screen: curses.window, controller: Controller) -> None:
     with contextlib.suppress(curses.error):
         curses.curs_set(0)
@@ -140,6 +195,16 @@ def _loop(screen: curses.window, controller: Controller) -> None:
     screen.timeout(250)
     attrs = _attributes()
     controller.request_jobs()
+    sys.stdout.write("\x1b[?2004h")  # bracketed paste: a pasted newline is not enter
+    sys.stdout.flush()
+    try:
+        _keys(screen, controller, attrs)
+    finally:
+        sys.stdout.write("\x1b[?2004l")
+        sys.stdout.flush()
+
+
+def _keys(screen: curses.window, controller: Controller, attrs: dict[str, int]) -> None:
     while not controller.quit:
         controller.tick()
         height, width = screen.getmaxyx()
@@ -151,9 +216,7 @@ def _loop(screen: curses.window, controller: Controller) -> None:
             continue  # timeout: no key
         except KeyboardInterrupt:
             break
-        name = key_name(raw)
-        if name is not None:
-            controller.handle(name)
+        _key(screen, controller, raw)
         # Keys that came in meanwhile (a held j) are handled before the next drawing, so the
         # screen keeps up with them instead of drawing every step.
         screen.nodelay(True)
@@ -163,9 +226,7 @@ def _loop(screen: curses.window, controller: Controller) -> None:
                     raw = screen.get_wch()
                 except curses.error:
                     break
-                name = key_name(raw)
-                if name is not None:
-                    controller.handle(name)
+                _key(screen, controller, raw)
                 if controller.quit:
                     break
         except KeyboardInterrupt:

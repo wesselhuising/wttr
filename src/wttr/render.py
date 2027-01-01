@@ -22,7 +22,7 @@ from .board import ASK_JOB, COLUMNS, Board, Mode, is_runner, job_label
 from .page import Row, Segment
 from .page import box as _box
 from .page import row as _row
-from .sanitize import clean_line, pad, text_width, wrap
+from .sanitize import clean_line, fit, pad, text_width, wrap
 from .storage import AGENT_LABELS, STATUS_LABELS, STATUSES, Task
 
 MIN_COLUMN = 11
@@ -63,6 +63,8 @@ SCHEDULE_HINTS = (
 )
 TICKET_PAGER_HINTS = (
     ("j/k", "scroll"),
+    ("enter", "links / copy"),
+    ("enter", "links / copy"),
     ("c", "comment"),
     ("S", "start Claude"),
     ("d", "close"),
@@ -72,7 +74,8 @@ TICKET_PAGER_HINTS = (
 )
 ASK_HINTS = (("⏎", "ask"), ("esc", "close"), ("↑", "conversation"))
 CONVERSATION_HINTS = (
-    ("a", "ask"), ("y", "import changes"), ("o", "run log"), ("j/k", "scroll"), ("q", "back"),
+    ("a", "ask"), ("enter", "links / copy"), ("y", "import changes"), ("o", "run log"),
+    ("j/k", "scroll"), ("q", "back"),
 )  # fmt: skip
 PROPOSAL_HINTS = (("y", "apply / create"), ("n", "discard"), ("j/k", "scroll"))
 PAGER_HINTS = (
@@ -671,6 +674,8 @@ def _footer(board: Board) -> Row:
         return _row(width, (f" {board.message}", "warn"))
     if board.mode is Mode.ASK:
         return _hints(width, ASK_HINTS)
+    if board.mode is Mode.LINKS:
+        return _hints(width, LINKS_HINTS)
     if board.mode is Mode.PAGER:
         pager = board.pager
         if pager is not None and pager.ask:
@@ -739,8 +744,34 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
         rows.append(_row(width))
     if board.mode is Mode.ASK:
         _overlay(rows, _ask_box(board), width)
+    if board.mode is Mode.LINKS:
+        _overlay(rows, _links_box(board, height), width)
     rows.append(_footer(board))
     return rows[:height]
+
+
+LINKS_HINTS = (("enter", "open / copy"), ("c", "copy the link"), ("j/k", "choose"), ("esc", "back"))
+
+
+def _links_box(board: Board, height: int) -> list[Row]:
+    """enter in a page: its links to open in the browser, its messages to copy."""
+    inner = max(20, min(100, board.width - 8) - 4)
+    room = max(3, height - 8)
+    top = max(0, board.pick - room + 1)
+    body: list[Row] = [[(" ", "normal")]]
+    for index, pick in enumerate(board.picks[top : top + room], start=top):
+        on = index == board.pick
+        number = index + 1 if pick.url and index < 9 else None
+        tag = f"{number} " if number else "  "
+        body.append(
+            [
+                (" ", "normal"),
+                (tag, "key"),
+                (fit(pick.label, inner - 4), "selected" if on else "normal"),
+            ]
+        )
+    body.append([(" ", "normal")])
+    return _box(inner + 4, "Open a link or copy", body, on=True)
 
 
 ASK_LINES = 4  # rows of typed text the question box shows

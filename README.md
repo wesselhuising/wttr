@@ -172,6 +172,7 @@ only you can read and passes it to the runs.
 | `h/l`, `j/k` | column, ticket |
 | `H/L` | move a ticket; into To do starts an agent on it |
 | `enter` | the ticket: details, the conversation with the agent, who reported it |
+| `enter` in a page | **links and copy**: a box with the page's links (`enter` opens one in your browser, `c` copies it) and each message (`enter` copies it to the clipboard), plus the whole page. `1`–`9` open a link straight away. Pasting into a box (comment, ask, filter) keeps a pasted text together: its newlines become spaces and never send it half-way |
 | `c` | reply on the ticket: `done` (or close, fixed) closes it; anything else hands a ticket that waits for you back to its runner, with your answer |
 | `S` | start an agent on the ticket |
 | `n`, `x`, `u`, `/` | new ticket, delete, undo the delete, filter |

@@ -36,3 +36,31 @@ from wttr.ui import key_name
 )
 def test_key_name(raw: int | str, name: str | None) -> None:
     assert key_name(raw) == name
+
+
+class PasteScreen:
+    """get_wch() from a queue of keys; raises curses.error when empty, like nodelay."""
+
+    def __init__(self, keys: str) -> None:
+        self.keys = list(keys)
+
+    def get_wch(self) -> str:
+        import curses
+
+        if not self.keys:
+            raise curses.error
+        return self.keys.pop(0)
+
+    def nodelay(self, _: bool) -> None:
+        pass
+
+    def timeout(self, _: int) -> None:
+        pass
+
+
+def test_a_bracketed_paste_arrives_as_text() -> None:
+    from wttr.ui import _pasted
+
+    screen = PasteScreen("[200~hello\nworld\x1b[201~j")
+    assert _pasted(screen) == "hello\nworld"  # type: ignore[arg-type]
+    assert screen.keys == ["j"]
