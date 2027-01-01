@@ -356,3 +356,25 @@ def test_schedules_screen_groups_by_project_and_folds() -> None:
     board.handle_key("h")  # folds blog
     out = text(render(board, NOW))
     assert ("▸ blog" in out and "seo" not in out and "shop-deploy" in out) or "deploy" in out
+
+
+@pytest.mark.parametrize(
+    ("cron", "words"),
+    [
+        ("13 9 * * 1", "weekly Mon 09:13"),
+        ("7 * * * *", "hourly :07"),
+        ("7 5-19 * * *", "hourly :07, 05–19h"),
+        ("*/15 * * * *", "every 15 min"),
+        ("0 9,17 * * *", "daily 09:00, 17:00"),
+        ("17 10 2 * *", "monthly 2nd 10:17"),
+        ("30 7 * * 1-5", "weekdays 07:30"),
+        ("0 9 * * 1,3", "weekly Mon, Wed 09:00"),
+        ("0 */4 * * *", "every 4 h at :00"),
+        ("0 0 31 2 *", "on demand"),
+        ("5 4 * 1 *", "5 4 * 1 *"),  # anything else: the cron line itself
+    ],
+)
+def test_cadence_says_how_often_a_schedule_runs(cron: str, words: str) -> None:
+    from wttr.render import cadence
+
+    assert cadence(cron) == words
