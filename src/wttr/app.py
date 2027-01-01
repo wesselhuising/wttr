@@ -530,22 +530,28 @@ class Controller:
             return
         if tidy.wake(self.store):
             self.reload()
-        jobs = self.board.jobs
-        after = close_after()
-        if jobs is None or after <= 0 or now - self._tidied_at < tidy.EVERY:
+        if now - self._tidied_at < tidy.EVERY:
             return
         self._tidied_at = now
-        found = tidy.quiet_candidates(self.store, jobs)
-        if not found:
-            return
-        names = {task.job for task, _ in found}
-        store = self.store
+        store, jobs, after = self.store, self.board.jobs, close_after()
+        prs = tidy.open_prs(store)
+        if prs:
+            links = {link for _, link in prs}
 
-        def done(starts: dict[str, list[dt.datetime]]) -> None:
-            if tidy.close(store, found, starts, after):
-                self.reload()
+            def merged(states: dict[str, str]) -> None:
+                if tidy.close_merged(store, prs, states):
+                    self.reload()
 
-        self._submit(lambda: tidy.good_runs(self.client, names), done)
+            self._submit(lambda: {link: tidy.pr_state(link) for link in links}, merged)
+        found = tidy.quiet_candidates(store, jobs) if jobs is not None and after > 0 else []
+        if found:
+            names = {task.job for task, _ in found}
+
+            def done(starts: dict[str, list[dt.datetime]]) -> None:
+                if tidy.close(store, found, starts, after):
+                    self.reload()
+
+            self._submit(lambda: tidy.good_runs(self.client, names), done)
 
     def request_history(self, job: str) -> None:
         self._history_at, self._history_out = self._clock(), True
