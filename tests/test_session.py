@@ -24,6 +24,8 @@ if kind == "claude":
         print("No conversation found with session ID: " + flag("--resume")); done(1)
     if flag("--session-id"):
         known["sessions"].append(flag("--session-id"))
+    usage = {"input_tokens": 50000, "cache_read_input_tokens": 100000}
+    print(json.dumps({"type": "assistant", "message": {"usage": usage}}))
     print(json.dumps({"type": "result", "session_id": flag("--session-id") or flag("--resume")}))
 elif kind == "codex":
     if "resume" in args:
@@ -54,11 +56,17 @@ def calls(log: Path) -> list[list[str]]:
     return list(json.loads(log.read_text())["calls"])
 
 
-def go(fake: tuple[Path, Path, dict[str, str]], agent: str, base: list[str], prompt: str) -> int:
+def go(
+    fake: tuple[Path, Path, dict[str, str]],
+    agent: str,
+    base: list[str],
+    prompt: str,
+    compact: str = "auto",
+) -> int:
     script, log, env = fake
     out = io.StringIO()
     code = session.run("shop", agent, [sys.executable, str(script), str(log), agent, *base],
-                       prompt, out=out, err=io.StringIO(), env=env)  # fmt: skip
+                       prompt, out=out, err=io.StringIO(), env=env, compact=compact)  # fmt: skip
     assert out.getvalue().startswith("{") or "No conversation" in out.getvalue()  # passed through
     return code
 
@@ -165,3 +173,54 @@ def test_manifest_session_schedule_gives_each_job_its_own(tmp_path: Path) -> Non
     assert "this schedule's own session" in by["shop-lint"].prompt
     assert by["shop-tickets"].command[3] == "shop"  # the runner joins the project's
     assert "the project's shared session" in by["shop-tickets"].prompt
+
+
+@pytest.mark.parametrize(
+    ("compact", "compacted"), [("auto", False), ("after", True), ("100k", True), ("200k", False)]
+)
+def test_compact_after_a_run_when_the_setting_asks(
+    fake: tuple[Path, Path, dict[str, str]], compact: str, compacted: bool
+) -> None:
+    _, log, env = fake
+    assert go(fake, "claude", [], "work", compact) == 0  # the fake's context: 150k tokens
+    made = calls(log)
+    sid = session.load("shop", env)["claude"]["id"]
+    assert (["-p", "/compact", "--resume", sid] == made[-1][-4:]) is compacted
+    assert ("compacted" in session.load("shop", env)["claude"]) is compacted
+
+
+def test_compact_limits_and_context_size() -> None:
+    assert session.compact_limit("auto") is None and session.compact_limit("after") == 0
+    assert session.compact_limit("120k") == session.compact_limit("120") == 120_000
+    with pytest.raises(ValueError):
+        session.compact_limit("sometimes")
+    line = json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "usage": {
+                    "input_tokens": 3,
+                    "cache_read_input_tokens": 90000,
+                    "cache_creation_input_tokens": 7,
+                }
+            },
+        }
+    )
+    assert session.context_size(line) == 90010 and session.context_size('{"type":"x"}') == 0
+
+
+def test_the_manifest_passes_compact_to_the_launcher(tmp_path: Path) -> None:
+    data = {
+        "project": "shop",
+        "compact": "after",
+        "schedules": {
+            "pulse": {"cron": "0 9 * * *"},
+            "quiet": {"cron": "0 8 * * *", "compact": "auto"},
+        },
+    }
+    _, jobs, _ = manifest.specs(data, tmp_path)
+    pulse, quiet, runner = jobs
+    assert pulse.command[5:8] == ["--compact", "after", "--"]
+    assert "--compact" not in quiet.command and "--compact" in runner.command
+    with pytest.raises(manifest.ManifestError, match="compact"):
+        manifest.specs({**data, "compact": "often"}, tmp_path)

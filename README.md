@@ -154,6 +154,7 @@ No agent at hand? `wttr init --no-agent` writes the draft; edit it and run `wttr
 | `agent` | Which CLI runs the jobs: `claude` (default), `codex` or `opencode`. Also per schedule and for the runner. |
 | `tickets` | Where runs put the tickets they file. `inbox` (default): you decide what goes to To do. `decide`: a ticket that needs nothing from you (clear, no decision, no secrets/production/billing, easy to undo) goes straight to To do, and the rest goes to the Inbox. `todo`: every ticket goes straight to To do. Also per schedule. The ticket runner starts on them as soon as the board sees them. In `inbox` projects, runs can't use `--todo`. |
 | `permissions` | How runs are allowed to act (Claude only). `rules` (default): only what `allow` lists, everything else is refused. `auto`: Claude Code's auto mode. The `allow` rules still run without review, and a classifier reviews everything else, letting ordinary work through and refusing risky or destructive actions. wttr's block rules (no force-push, no `agentcron`, no writes in `~/.claude` or `~/.config`) and `deny` still apply. Also per schedule and in `runner`. Never `bypassPermissions`. |
+| `compact` | when an ongoing session is shortened: `auto` (default, the CLI decides), `after` (after every run) or a size like `120k` (see [Ongoing sessions](#ongoing-sessions)). Also per schedule and in `runner`. |
 | `session` | `new` (default): every run starts with a blank context. `project`: the project's runs continue **one ongoing session**, so each run sees what earlier runs did and learned, like a conversation you keep going by hand. `schedule`: **each job keeps its own session**, so a schedule sees only its own earlier runs (see [Ongoing sessions](#ongoing-sessions)). Also per schedule and in `runner`. |
 | `notes` | Your instructions for every run of the project, schedules and ticket runner alike, such as how much the agent may do on its own. A schedule's own `notes` follow them. |
 | `schedules.<name>` | A job called `<project>-<name>`: the `skill` it uses, a five-field `cron` line in local time, `enabled`, `timeout`, its own `allow`, and `notes` with extra instructions. |
@@ -289,6 +290,18 @@ session's id, and starts or resumes it the way the agent CLI does:
 
 The session changes what a run remembers, never what it may do: the permission rules,
 blocks and MCP servers are the job's own, as without a session.
+
+A session grows with every run. `"compact"` says when wttr shortens it (also per schedule
+and in `runner`):
+
+| `compact` | What happens |
+|---|---|
+| `auto` (default) | the agent CLI compacts on its own once the context nears its limit |
+| `after` | after every good run, wttr runs Claude's `/compact` on the session |
+| `120k` | after a good run whose context was past 120k tokens |
+
+Compacting keeps the same session id and Claude's memory; its output stays out of the
+run log. Codex and OpenCode compact by themselves, so for them every value means `auto`.
 
 ```sh
 wttr session list               # every session: agent, runs, since when
