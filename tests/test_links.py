@@ -84,9 +84,22 @@ def test_a_pasted_newline_is_text_not_enter() -> None:
     board = Board()
     board.mode, board.input = Mode.ASK, ""
     board.paste("why did it fail?\nline two\r\nline three")
-    assert board.mode is Mode.ASK
-    assert board.input == "why did it fail? line two line three"
-    assert board.handle_key("enter") == AskQuestion("why did it fail? line two line three")
+    assert board.mode is Mode.ASK  # not sent half-way
+    assert board.input == "why did it fail?\nline two\nline three"  # its lines are kept
+    effect = board.handle_key("enter")
+    assert effect == AskQuestion("why did it fail?\nline two\nline three")
+
+
+def test_a_long_paste_is_kept_whole() -> None:
+    plan = "\n".join(f"| step {i} | `cmd --flag` | some words here |" for i in range(300))
+    assert len(plan) > 10_000
+    board = Board()
+    board.mode, board.input = Mode.ASK, ""
+    board.paste(plan)
+    assert board.input == plan and not board.message
+    board.mode, board.input = Mode.FILTER, ""
+    board.paste("a\nb")
+    assert board.input == "a b"  # a one-line box gets one line
 
 
 def test_paste_outside_a_box_types_nothing() -> None:

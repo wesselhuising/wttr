@@ -330,3 +330,37 @@ def test_two_workers_never_claim_the_same_ticket(tmp_path: Path) -> None:
     ]
     ids = [int(i) for proc in procs for i in proc.communicate()[0].split()]
     assert sorted(ids) == list(range(1, 11))  # each ticket exactly once
+
+
+def test_questions_asked_before_chats_become_one_chat(tmp_path: Path) -> None:
+    path = tmp_path / "board.db"
+    with Store(path) as s:
+        s.ask("one")
+        s.ask("two")
+    db = sqlite3.connect(path)  # as a database of version 5: no chats yet
+    db.execute("DROP INDEX questions_by_chat")
+    db.execute("ALTER TABLE questions DROP COLUMN chat")
+    db.execute("PRAGMA user_version = 5")
+    db.commit()
+    db.close()
+    with Store(path) as s:
+        assert [q.chat for q in s.questions()] == [1, 1]
+        assert [(c.id, c.title, c.questions) for c in s.chats()] == [(1, "one", 2)]
+
+
+def test_chats(store: Store) -> None:
+    first = store.ask("\n  Set up security checks\n| a | b |")
+    assert first.chat == first.id
+    again = store.ask("and the weekly one?", first.chat)
+    other = store.ask("what failed today?")
+    assert again.chat == first.chat and other.chat == other.id
+    chats = store.chats()
+    assert [(c.id, c.title, c.questions, c.state) for c in chats] == [
+        (other.id, "what failed today?", 1, "queued"),
+        (first.id, "Set up security checks", 2, "queued"),
+    ]
+    assert [q.id for q in store.questions(chat=first.chat)] == [first.id, again.id]
+    with pytest.raises(StoreError, match="no chat"):
+        store.ask("hi", 999)
+    long = "x" * 20_000
+    assert store.ask(long).question == long  # a pasted plan is kept whole

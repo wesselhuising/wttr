@@ -40,6 +40,7 @@ from .editing import Proposal
 from .sanitize import clean_text
 from .storage import (
     AddResult,
+    Chat,
     Comment,
     Deleted,
     Question,
@@ -198,12 +199,20 @@ class RemoteStore:
         # The board starts the runner itself right after, as it does locally.
         return _make(Task, self.http.call("POST", f"/tickets/{int(task_id)}/start", {"run": False}))
 
-    def ask(self, question: str) -> Question:
-        return _make(Question, self.http.call("POST", "/questions", {"question": question}))
+    def ask(self, question: str, chat: int = 0) -> Question:
+        body = {"question": question, "chat": int(chat)}
+        return _make(Question, self.http.call("POST", "/questions", body))
 
-    def questions(self, limit: int = 20) -> list[Question]:
+    def questions(self, limit: int = 20, chat: int = 0) -> list[Question]:
+        path = f"/questions?chat={int(chat)}" if chat else "/questions"
         try:
-            return [_make(Question, q) for q in self.http.call("GET", "/questions")][-limit:]
+            return [_make(Question, q) for q in self.http.call("GET", path)][-limit:]
+        except RemoteError:
+            return []
+
+    def chats(self, limit: int = 100) -> list[Chat]:
+        try:
+            return [_make(Chat, c) for c in self.http.call("GET", "/chats")][:limit]
         except RemoteError:
             return []
 

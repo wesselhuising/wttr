@@ -95,6 +95,13 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         # Later: a ticket parked until a date (YYYY-MM-DD), out of the Inbox till then.
         "ALTER TABLE tasks ADD COLUMN until TEXT NOT NULL DEFAULT ''",
     ),
+    (
+        # Chats with wttr: each question belongs to one (the id of its first question). The
+        # questions asked before chats were one conversation: they become the first chat.
+        "ALTER TABLE questions ADD COLUMN chat INTEGER NOT NULL DEFAULT 0",
+        "UPDATE questions SET chat = (SELECT MIN(id) FROM questions)",
+        "CREATE INDEX questions_by_chat ON questions (chat, id)",
+    ),
 )
 AGENT_STATES = ("", "queued", "working", "waiting")
 AGENT_LABELS = {"queued": "queued", "working": "working", "waiting": "needs you"}
@@ -156,14 +163,27 @@ class Question:
     run_id: str
     created_at: str
     answered_at: str
+    chat: int = 0  # the id of the chat's first question
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Question:
         return cls(*(row[name] for name in cls.__dataclass_fields__))
 
 
-MAX_QUESTION = 4000
+MAX_QUESTION = 20_000  # a pasted plan or log fits
 MAX_ANSWER = 100_000
+
+
+@dataclass(frozen=True)
+class Chat:
+    """One chat with wttr: its questions, newest activity last."""
+
+    id: int
+    title: str  # the first question's first line
+    questions: int
+    state: str  # the last question's: queued, answering, answered or failed
+    started_at: str
+    last_at: str
 
 
 @dataclass(frozen=True)
@@ -501,16 +521,45 @@ class Store:
 
     # -- questions to wttr ------------------------------------------------------------------
 
-    def ask(self, question: str) -> Question:
+    def ask(self, question: str, chat: int = 0) -> Question:
+        """Queue a question: in chat (the id of its first question), or 0 for a new chat."""
         text = question.strip()
         if not text:
             raise StoreError("the question is empty")
         with self._tx():
+            if chat:
+                row = self._db.execute(
+                    "SELECT 1 FROM questions WHERE chat = ? LIMIT 1", (int(chat),)
+                ).fetchone()
+                if row is None:
+                    raise StoreError(f"no chat {int(chat)}")
             cur = self._db.execute(
-                "INSERT INTO questions (question, created_at) VALUES (?, ?)",
-                (text[:MAX_QUESTION], self._clock()),
+                "INSERT INTO questions (question, created_at, chat) VALUES (?, ?, ?)",
+                (text[:MAX_QUESTION], self._clock(), int(chat)),
             )
-            return self._question(int(cur.lastrowid or 0))
+            new = int(cur.lastrowid or 0)
+            if not chat:
+                self._db.execute("UPDATE questions SET chat = id WHERE id = ?", (new,))
+            return self._question(new)
+
+    def chats(self, limit: int = 100) -> list[Chat]:
+        """The chats, the one with the latest question first."""
+        rows = self._db.execute(
+            """SELECT chat, COUNT(*) AS n, MIN(created_at) AS started, MAX(id) AS last_id
+               FROM questions GROUP BY chat ORDER BY last_id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        chats = []
+        for row in rows:
+            first = self._db.execute(
+                "SELECT question FROM questions WHERE chat = ? ORDER BY id LIMIT 1",
+                (row["chat"],),
+            ).fetchone()
+            last = self._question(int(row["last_id"]))
+            title = next((ln.strip() for ln in first["question"].splitlines() if ln.strip()), "")
+            chats.append(Chat(int(row["chat"]), title[:200], int(row["n"]), last.state,
+                              row["started"], last.created_at))  # fmt: skip
+        return chats
 
     def _question(self, question_id: int) -> Question:
         row = self._db.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
@@ -518,11 +567,17 @@ class Store:
             raise StoreError(f"no question {question_id}")
         return Question.from_row(row)
 
-    def questions(self, limit: int = 20) -> list[Question]:
-        """The latest questions, oldest first."""
-        rows = self._db.execute(
-            "SELECT * FROM questions ORDER BY id DESC LIMIT ?", (limit,)
-        ).fetchall()
+    def questions(self, limit: int = 20, chat: int = 0) -> list[Question]:
+        """The latest questions, oldest first: of one chat, or of all when chat is 0."""
+        if chat:
+            rows = self._db.execute(
+                "SELECT * FROM questions WHERE chat = ? ORDER BY id DESC LIMIT ?",
+                (int(chat), limit),
+            ).fetchall()
+        else:
+            rows = self._db.execute(
+                "SELECT * FROM questions ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [Question.from_row(r) for r in reversed(rows)]
 
     def claim_question(self, run_id: str) -> Question | None:

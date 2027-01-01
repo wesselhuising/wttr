@@ -548,7 +548,7 @@ def test_d_closes_and_x_deletes_also_from_the_details(board: Board) -> None:
 
 def ask(board: Board) -> None:
     """a, as the Controller carries it out: the conversation, the question box on top."""
-    assert press(board, "a") == [OpenAsk(typing=True)]
+    assert press(board, "a") == [OpenAsk(typing=True, chat=0)]  # a new chat
     board.open_pager("Ask wttr", [], ask=True)
     board.mode, board.input = Mode.ASK, ""
 
@@ -564,7 +564,7 @@ def test_a_opens_the_conversation_with_the_question_box(board: Board) -> None:
     press(board, "q")
     board.set_jobs(JobsResult((Job("shop-ci"),)))
     board.focus = "schedules"
-    assert press(board, "a") == [OpenAsk(typing=True)]
+    assert press(board, "a") == [OpenAsk(typing=True, chat=0)]
 
 
 def test_w_watches_what_is_running(board: Board) -> None:
@@ -712,3 +712,29 @@ def test_starting_a_ticket_uses_the_runner_of_its_folder() -> None:
     board.set_jobs(JobsResult((Job("vacanseek-tickets", repo="/u/vacanseek_v2"),)))
     board.set_tasks([task(1, "Scrape faster", "todo", project="vacanseek_v2")])
     assert isinstance(board._start(board.tasks[0], ask=False), StartTicket)
+
+
+def test_chats_new_follow_up_and_the_list(board: Board) -> None:
+    from wttr.board import OpenChats
+    from wttr.storage import Chat
+
+    assert press(board, "A") == [OpenChats()]
+    board.chat = 7  # showing chat 7
+    board.open_pager("Ask wttr", [], ask=True)
+    assert press(board, "a") == [None] and board.mode is Mode.ASK
+    press(board, "o", "k")
+    assert press(board, "enter") == [AskQuestion("ok", 7)]  # a follows up in this chat
+    assert press(board, "n") == [OpenAsk(typing=True, chat=0)] and board.chat == 0
+    assert press(board, "c") == [OpenChats()]
+    board.chats = [
+        Chat(9, "newest", 1, "answered", "", ""),
+        Chat(7, "older", 3, "answered", "", ""),
+    ]
+    board.mode, board.chat_row = Mode.CHATS, 0
+    press(board, "j")
+    assert press(board, "enter") == [OpenAsk(chat=7)] and board.chat == 7
+    board.mode = Mode.CHATS
+    assert press(board, "n") == [OpenAsk(typing=True, chat=0)]
+    board.mode = Mode.CHATS
+    press(board, "esc")
+    assert board.mode is Mode.PAGER

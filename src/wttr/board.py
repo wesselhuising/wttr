@@ -16,7 +16,15 @@ from typing import Union
 
 from .agentcron import ACTIVE_STATES, FAILED_STATES, Job, JobsResult, Run, RunsResult, parse_time
 from .page import KEY_WIDTH, Row, Section, layout, plain
-from .storage import MAX_COMMENT, MAX_QUESTION, MAX_TITLE, STATUS_LABELS, STATUSES, Task
+from .storage import (
+    MAX_COMMENT,
+    MAX_QUESTION,
+    MAX_TITLE,
+    STATUS_LABELS,
+    STATUSES,
+    Chat,
+    Task,
+)  # fmt: skip
 
 WORKER_SUFFIX = "-tickets"
 LEGACY_SUFFIX = "-cards"  # runners made before tickets were called tickets
@@ -81,6 +89,7 @@ class Mode(enum.Enum):
     CHANGE = "change"
     ASK = "ask"  # the question box (a)
     LINKS = "links"  # enter in a page: open one of its links, or copy a message
+    CHATS = "chats"  # the chats with wttr (A, or c in a chat)
 
 
 @dataclass(frozen=True)
@@ -213,16 +222,25 @@ class Undo:
 
 @dataclass(frozen=True)
 class AskQuestion:
-    """Queue a question for wttr's own job and show the conversation."""
+    """Queue a question for wttr's own job and show its chat (0: a new chat)."""
 
     text: str
+    chat: int = 0
 
 
 @dataclass(frozen=True)
 class OpenAsk:
-    """Show the conversation with wttr; typing: with the question box open on top of it."""
+    """Show a chat with wttr; typing: with the question box open on top of it.
+
+    chat: the chat to show (0: a new one), or -1 for the one shown last."""
 
     typing: bool = False
+    chat: int = -1
+
+
+@dataclass(frozen=True)
+class OpenChats:
+    """The list of chats with wttr."""
 
 
 @dataclass(frozen=True)
@@ -237,8 +255,8 @@ class OpenRuns:
 
 Effect = Union[
     Quit, Refresh, Move, Delete, Create, OpenDetail, OpenLog, OpenSchedule, RunJob, SetPaused,
-    CancelRun, OpenRuns, Undo, AskQuestion, OpenAsk, ImportChanges, AddComment, StartTicket,
-    ProposeChange, ApplyChange, DraftWorker, OpenUrl, CopyText,
+    CancelRun, OpenRuns, Undo, AskQuestion, OpenAsk, OpenChats, ImportChanges, AddComment,
+    StartTicket, ProposeChange, ApplyChange, DraftWorker, OpenUrl, CopyText,
 ]  # fmt: skip
 
 
@@ -429,6 +447,9 @@ class Board:
     confirm_actions: bool = False  # WTTR_CONFIRM=1: ask y/N before delete, run, cancel, start
     comment_counts: dict[int, int] = field(default_factory=dict)
     picks: list[Pick] = field(default_factory=list)  # the links box (enter in a page)
+    chat: int = 0  # the chat with wttr the conversation shows; 0: a new one
+    chats: list[Chat] = field(default_factory=list)  # the chats list (A)
+    chat_row: int = 0
     pick: int = 0
     today: str = ""  # YYYY-MM-DD: tickets parked in Later until after it stay out of the Inbox
     done_since: str = ""  # Done shows tickets closed since this timestamp; '' shows them all
@@ -743,19 +764,50 @@ class Board:
             Mode.CHANGE: self._change_key,
             Mode.ASK: self._ask_key,
             Mode.LINKS: self._links_key,
+            Mode.CHATS: self._chats_key,
         }[self.mode]
         return handler(key)
 
     TYPING = (Mode.FILTER, Mode.NEW, Mode.COMMENT, Mode.CHANGE, Mode.ASK)
+    LONG = (Mode.COMMENT, Mode.CHANGE, Mode.ASK)  # boxes that keep a paste's lines
+
+    def _chats_key(self, key: str) -> Effect | None:
+        """The chats: j/k choose, enter opens, n (or a) starts a new chat, esc back."""
+        if key in ("j", "down"):
+            self.chat_row = min(max(0, len(self.chats) - 1), self.chat_row + 1)
+        elif key in ("k", "up"):
+            self.chat_row = max(0, self.chat_row - 1)
+        elif key == "g":
+            self.chat_row = 0
+        elif key == "G":
+            self.chat_row = max(0, len(self.chats) - 1)
+        elif key in ("esc", "q"):
+            self._back()
+        elif key in ("n", "a"):
+            self.chat = 0
+            return OpenAsk(typing=True, chat=0)
+        elif key == "enter" and self.chats:
+            self.chat = self.chats[self.chat_row].id
+            return OpenAsk(chat=self.chat)
+        return None
 
     def paste(self, text: str) -> None:
         """Pasted text goes into the box being typed in, as text: a newline in it is a space,
         never enter (which would send a question half-pasted)."""
-        flat = " ".join(text.replace("\r\n", "\n").split("\n"))
-        flat = "".join(ch if ch.isprintable() else " " for ch in flat)
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+        keep = self.mode in self.LONG
+        flat = "".join(
+            ch if ch.isprintable() or (keep and ch == "\n") else " "
+            for ch in (text if keep else " ".join(text.split("\n")))
+        )
         if self.mode in self.TYPING:
-            for ch in flat:
-                self._edit(ch, MAX_COMMENT if self.mode is Mode.COMMENT else MAX_QUESTION)
+            limit = MAX_COMMENT if self.mode is Mode.COMMENT else MAX_QUESTION
+            if self.mode in (Mode.FILTER, Mode.NEW):
+                limit = MAX_TITLE
+            room = max(0, limit - len(self.input))
+            self.input += flat[:room]
+            if len(flat) > room:
+                self.message = f"Pasted {room} of {len(flat)} characters: the box holds {limit}"
             if self.mode is Mode.FILTER:
                 self.filter = self.input
                 self._clamp()
@@ -1022,9 +1074,11 @@ class Board:
         if key == "P":
             self.cycle_project()
             return None
-        if key == "a":
-            # The conversation underneath, so earlier answers are always one key away.
-            return OpenAsk(typing=True)
+        if key == "a":  # a new chat with wttr; A shows the chats
+            self.chat = 0
+            return OpenAsk(typing=True, chat=0)
+        if key == "A":
+            return OpenChats()
         if key == "w":
             return self.watch()
         if key == "s":
@@ -1121,7 +1175,7 @@ class Board:
             self._back()
             text = self.input.strip()
             if text:
-                return AskQuestion(text)
+                return AskQuestion(text, self.chat)
             self.message = "Nothing asked"
         elif key == "esc":
             self._back()
@@ -1233,8 +1287,13 @@ class Board:
             self.pagers.pop()
             self._back()
             self.message = "Discarded: nothing was changed"
-        elif pager.ask and key == "a":
+        elif pager.ask and key == "a":  # in this chat
             self.mode, self.input = Mode.ASK, ""
+        elif pager.ask and key == "n":
+            self.chat = 0
+            return OpenAsk(typing=True, chat=0)
+        elif pager.ask and key == "c":
+            return OpenChats()
         elif pager.ask and key in ("y", "Y"):
             if not self.imports:
                 self.message = "No changes waiting to be imported"

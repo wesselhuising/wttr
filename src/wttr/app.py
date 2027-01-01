@@ -59,6 +59,7 @@ from .board import (
     Mode,
     Move,
     OpenAsk,
+    OpenChats,
     OpenDetail,
     OpenLog,
     OpenRuns,
@@ -387,7 +388,10 @@ class Controller:
         self._ask_at = self._clock() - LIVE_EVERY  # refresh at the next tick
 
     def _conversation(self, live: list[Section] | None) -> list[Section]:
-        return ask_page(self.store.questions(), live, self._imports_text, short_time)
+        """The chat the board shows (board.chat; 0 is a new chat, with nothing in it yet)."""
+        chat = self.board.chat
+        questions = self.store.questions(limit=50, chat=chat) if chat else []
+        return ask_page(questions, live, self._imports_text, short_time)
 
     def _draft_ask(self, jobs: JobsResult | None) -> Proposal:
         """wttr-ask's job file as it should be now (projects and MCP servers change)."""
@@ -1009,15 +1013,32 @@ class Controller:
             board.message = f"Applying the change to {effect.job}…"
             self._submit(lambda: self._apply(proposal), self._applied)
         elif isinstance(effect, AskQuestion):
-            question = self.store.ask(effect.text)
+            question = self.store.ask(effect.text, effect.chat)
+            board.chat = question.chat
             self.open_conversation()
-            board.message = f"Asked #{question.id}"
+            board.update_conversation(self._conversation(None), "")
+            board.message = f"Asked #{question.id}" + (" in this chat" if effect.chat else "")
             jobs = board.jobs
             self._submit(lambda: self._draft_ask(jobs), self._ask_job_drafted)
         elif isinstance(effect, OpenAsk):
+            if effect.chat >= 0:
+                board.chat = effect.chat
             self.open_conversation()
+            board.update_conversation(self._conversation(None), "")
             if effect.typing:
                 board.mode, board.input = Mode.ASK, ""
+        elif isinstance(effect, OpenChats):
+            chats = self.store.chats()
+            if not chats:
+                board.chat = 0
+                self.open_conversation()
+                board.update_conversation(self._conversation(None), "")
+                board.mode, board.input = Mode.ASK, ""
+                board.message = "No chats yet: ask something"
+                return
+            board.chats = chats
+            board.chat_row = next((i for i, c in enumerate(chats) if c.id == board.chat), 0)
+            board.mode = Mode.CHATS
         elif isinstance(effect, ImportChanges):
             repos = list(board.imports)
             board.message = "Importing…"
