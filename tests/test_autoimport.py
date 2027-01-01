@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -316,3 +319,77 @@ def test_the_log_summary_stays_short() -> None:
     assert text.startswith("shop-a: ") and len(text) < 120 and "ongoing session" in text
     wider = old.replace("tool0", "rm")
     assert len(autoimport.summary(FileChange(Path("/j/shop-a.toml"), old, wider))) < 120
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups")
+def test_a_hanging_fetch_leaves_no_helper_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A git whose helper (git-remote-http, ssh) waits forever on a remote that never answers.
+    fake = tmp_path / "bin" / "git"
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\nsleep 300 &\necho $! > "$HELPER_PID"\nwait\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HELPER_PID", str(tmp_path / "helper.pid"))
+    monkeypatch.setattr(autoimport, "FETCH_TIMEOUT", 1)
+    started = time.monotonic()
+    assert "timed out after 1 seconds" in autoimport.fetch_main(tmp_path)
+    assert time.monotonic() - started < 10
+    helper = int((tmp_path / "helper.pid").read_text())
+    deadline = time.monotonic() + 5
+    while not _gone(helper) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not _gone(helper):
+        os.kill(helper, signal.SIGKILL)
+        pytest.fail("the helper outlived the timeout")
+
+
+def test_hung_remotes_do_not_hold_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = ["blog", "hung1", "hung2", "hung3", "shop", "wiki"]
+    for name in names:
+        (tmp_path / name).mkdir()
+    jobs = JobsResult(tuple(Job(f"{n}-a", repo=str(tmp_path / n)) for n in names))
+
+    def fetch_main(repo: Path) -> str:
+        if repo.name.startswith("hung"):
+            time.sleep(1)  # stands in for FETCH_TIMEOUT
+            return "git fetch timed out after 30 seconds"
+        return ""
+
+    monkeypatch.setattr(autoimport, "fetch_main", fetch_main)
+    out = io.StringIO()
+    env = {"XDG_CONFIG_HOME": str(tmp_path)}
+    a = autoimport.AutoImport(tmp_path / "db", cast(Client, FakeClient(jobs)), out, env=env)
+    done: list[str] = []
+    monkeypatch.setattr(a, "project", lambda project, *_: done.append(project))
+    started = time.monotonic()
+    a.round()
+    assert done == ["blog", "shop", "wiki"]  # the hung ones are skipped this round
+    assert time.monotonic() - started < 2.5  # in sequence it would be 3 seconds or more
+    assert out.getvalue().count("git fetch timed out") == 3
+
+
+def test_held_changes_are_logged_once(world: Any) -> None:
+    _, repo, _, _ = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["allow"].append("Bash(rm *)")
+    commit(repo, data, "more rights")
+    a, out = auto(world)
+    a.round()
+    a.round()
+    assert out.getvalue().count("wait for you on the board") == 1
+    data["schedules"]["a"]["allow"].append("Bash(curl *)")
+    commit(repo, data, "even more")
+    a.round()
+    assert out.getvalue().count("wait for you on the board") == 2
