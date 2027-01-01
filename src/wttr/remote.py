@@ -184,7 +184,7 @@ class RemoteStore:
             Task, self.http.call("POST", f"/tickets/{int(task_id)}/comments", {"body": body})
         )
 
-    def reply(self, task_id: int, body: str) -> Task:
+    def reply(self, task_id: int, body: str, *, starts: bool = False) -> Task:
         # The server decides, as Store.reply does: the comments route is the owner's reply.
         return self.comment(task_id, body)
 

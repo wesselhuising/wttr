@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import __version__
 from .agentcron import ACTIVE_STATES, RUN_ID, Client
 from .board import is_hidden, worker_job
-from .paths import config_dir
+from .paths import config_dir, reply_starts
 from .storage import MAX_QUESTION, STATUSES, Deleted, Store, StoreError
 from .transcript import transcript
 
@@ -255,7 +255,9 @@ class Api:
         with self._store() as store:
             task_id = _id(r.params["id"])
             self._ticket(store, task_id)
-            store.reply(task_id, body)  # the owner's reply: "done" closes, others hand back
+            store.reply(
+                task_id, body, starts=reply_starts()
+            )  # the owner's reply: "done" closes, others hand back
             return self._ticket(store, task_id)
 
     def _start(self, store: Store, task_id: int, run: bool = True) -> Any:

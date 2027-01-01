@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from typing import Any, Callable
 
 from . import __version__
-from .paths import confirming, db_path, move_legacy
+from .paths import confirming, db_path, move_legacy, reply_starts
 from .project import detect_project
 from .sanitize import clean_line, clean_text, pad, text_width
 from .storage import (
@@ -110,6 +110,15 @@ def build_parser() -> argparse.ArgumentParser:
     sess_reset = sess_sub.add_parser("reset", help="forget a session: a fresh start")
     sess_reset.add_argument("project", help="a project, or a job for a per-schedule session")
     sess_reset.add_argument("agent", nargs="?", default="")
+    sets = sub.add_parser(
+        "settings",
+        help="your settings: show them, or set one (wttr settings reply-starts on)",
+        description="Kept in ~/.config/wttr/settings.json, so the board, the CLI and wttr "
+        "serve read the same; a WTTR_* variable in your shell still wins. An empty value "
+        "removes a setting.",
+    )
+    sets.add_argument("name", nargs="?")
+    sets.add_argument("value", nargs="?")
     auto = sub.add_parser(
         "auto-import",
         help="what wttr serve imports by itself when wttr.json changes on main",
@@ -348,7 +357,7 @@ def cmd_comment(args: argparse.Namespace, store: Store) -> int:
     author = os.environ.get("AGENTCRON_JOB", "") or OWNER
     run_id = os.environ.get("AGENTCRON_RUN_ID", "")
     if author == OWNER and not run_id and not (args.done or args.ask or args.until):
-        task = store.reply(args.id, args.text)
+        task = store.reply(args.id, args.text, starts=reply_starts())
         what = {"done": "; closed it", "todo": "; handed it back to its ticket runner"}
         _say(
             f"Commented on #{task.id}{what.get(task.status, '') if task.agent != 'working' else ''}"
@@ -365,6 +374,29 @@ def cmd_comment(args: argparse.Namespace, store: Store) -> int:
     asked = " and marked 'needs you'" if args.ask else ""
     later = f"; in Later until {task.until}" if task.until else ""
     _say(f"Commented on #{task.id}{where}{asked}{later}")
+    return 0
+
+
+def cmd_settings(args: argparse.Namespace, store: Store) -> int:
+    from .paths import SETTINGS, save_setting, saved_settings, setting_name
+
+    if args.name and args.value is not None:
+        try:
+            key = save_setting(args.name, args.value)
+        except ValueError as exc:
+            raise StoreError(str(exc)) from None
+        now = saved_settings().get(key, "")
+        _say(f"{key} = {now}" if now else f"{key} removed")
+        if key == "WTTR_REPLY_STARTS" or key == "WTTR_CLOSE_AFTER":
+            _say("wttr serve reads it at its next round; an open board after a restart.")
+        return 0
+    saved = saved_settings()
+    names = [setting_name(args.name)] if args.name else sorted(SETTINGS)
+    for key in names:
+        shell = os.environ.get(key, "").strip()
+        value = shell or saved.get(key, "")
+        where = " (from your shell)" if shell else ""
+        _say(f"{key:<18} {value or '-':<8}{where}  {SETTINGS[key]}")
     return 0
 
 
@@ -609,6 +641,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace, Store], int]] = {
     "move": cmd_move,
     "rm": cmd_rm,
     "comment": cmd_comment,
+    "settings": cmd_settings,
     "start": cmd_start,
     "next": cmd_next,
 }

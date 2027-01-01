@@ -215,3 +215,12 @@ def test_a_schedule_that_never_repeats_its_reports_never_has_them_closed(store: 
     later = (dt.datetime.now(UTC) + dt.timedelta(hours=1)).isoformat()
     client = client_with_runs(later, later, later)
     assert quiet(store, client, 3) == []
+
+
+def test_with_reply_starts_any_reply_hands_a_ticket_to_its_runner(store: Store) -> None:
+    tid = store.add("x", project="shop", job="shop-seo").task.id
+    assert store.reply(tid, "have a look").agent == ""
+    task = store.reply(tid, "and fix it", starts=True)
+    assert (task.status, task.agent) == ("todo", "queued")
+    plain = store.add("no project").task.id
+    assert store.reply(plain, "hm", starts=True).status == "inbox"  # no runner to hand it to

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -53,16 +54,85 @@ def move_legacy(env: Mapping[str, str] | None = None) -> list[str]:
     return moved
 
 
+# Settings: a WTTR_* variable wins; else `wttr settings` keeps them in settings.json, so the
+# board, the CLI and wttr serve (which does not see your shell) all read the same.
+SETTINGS = {
+    "WTTR_COMMENTS": "oldest: a ticket's conversation from the first message down",
+    "WTTR_CONFIRM": "1: answer y/N before a delete, run, cancel or start",
+    "WTTR_DONE_DAYS": "days Done shows (default 7; 0 shows all)",
+    "WTTR_CLOSE_AFTER": "good runs before a report its schedule stopped making closes (3; 0 never)",
+    "WTTR_REPLY_STARTS": "1: any reply of yours hands the ticket to its runner (To do), not only "
+    "to one that waits for you",
+}
+
+
+def settings_file(env: Mapping[str, str] | None = None) -> Path:
+    return config_dir(env) / "settings.json"
+
+
+def saved_settings(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    try:
+        data = json.loads(settings_file(env).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: str(v) for k, v in data.items() if k in SETTINGS}
+
+
+def setting_name(name: str) -> str:
+    """reply-starts, REPLY_STARTS or WTTR_REPLY_STARTS: WTTR_REPLY_STARTS."""
+    key = name.strip().upper().replace("-", "_")
+    key = key if key.startswith("WTTR_") else f"WTTR_{key}"
+    if key not in SETTINGS:
+        raise ValueError(f"no setting {name!r}; known: {', '.join(sorted(SETTINGS))}")
+    return key
+
+
+def save_setting(name: str, value: str, env: Mapping[str, str] | None = None) -> str:
+    """Keep a setting in settings.json ('' removes it); returns its full name."""
+    key = setting_name(name)
+    data = saved_settings(env)
+    if value.strip():
+        data[key] = value.strip()
+    else:
+        data.pop(key, None)
+    path = settings_file(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return key
+
+
+def _value(env: Mapping[str, str] | None, name: str) -> str:
+    real = env is None
+    env = os.environ if env is None else env
+    if env.get(name, "").strip():
+        return env[name].strip()
+    # The file only for the real environment, or one that names its own config folder.
+    if real or "XDG_CONFIG_HOME" in env:
+        return saved_settings(env).get(name, "")
+    return ""
+
+
+def _on(env: Mapping[str, str] | None, name: str) -> bool:
+    return _value(env, name).lower() in ("1", "true", "yes", "on")
+
+
 def oldest_first(env: Mapping[str, str] | None = None) -> bool:
     """WTTR_COMMENTS=oldest: a ticket's conversation from the first message down."""
-    env = os.environ if env is None else env
-    return env.get("WTTR_COMMENTS", "").strip().lower() in ("oldest", "oldest-first")
+    return _value(env, "WTTR_COMMENTS").lower() in ("oldest", "oldest-first")
+
+
+def reply_starts(env: Mapping[str, str] | None = None) -> bool:
+    """WTTR_REPLY_STARTS=1: any reply of the owner hands the ticket to its runner."""
+    return _on(env, "WTTR_REPLY_STARTS")
 
 
 def _days(env: Mapping[str, str] | None, name: str, default: int) -> int:
-    env = os.environ if env is None else env
     try:
-        return max(0, int(env.get(name, "").strip() or default))
+        return max(0, int(_value(env, name) or default))
     except ValueError:
         return default
 
@@ -80,5 +150,4 @@ def close_after(env: Mapping[str, str] | None = None) -> int:
 
 def confirming(env: Mapping[str, str] | None = None) -> bool:
     """WTTR_CONFIRM=1: ask y/N before acting (delete, run, cancel, start, write jobs)."""
-    env = os.environ if env is None else env
-    return env.get("WTTR_CONFIRM", "").strip().lower() in ("1", "true", "yes", "on")
+    return _on(env, "WTTR_CONFIRM")
