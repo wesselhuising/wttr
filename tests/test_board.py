@@ -254,7 +254,7 @@ def test_pager_keys() -> None:
     board.open_pager("log", [f"line {i}" for i in range(20)], run_id="r1")
     pager = board.pager
     assert pager is not None and board.mode is Mode.PAGER
-    press(board, "j", "down", "enter")
+    press(board, "j", "down", "j")  # enter opens the links box now
     assert pager.offset == 3
     press(board, "k", "up")
     assert pager.offset == 1

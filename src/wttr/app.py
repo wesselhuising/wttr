@@ -10,6 +10,10 @@ import datetime as dt
 import functools
 import io
 import json
+import re
+import shutil
+import subprocess
+import sys
 import time
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from pathlib import Path
@@ -43,6 +47,7 @@ from .board import (
     AskQuestion,
     Board,
     CancelRun,
+    CopyText,
     Create,
     Delete,
     DraftWorker,
@@ -55,6 +60,7 @@ from .board import (
     OpenLog,
     OpenRuns,
     OpenSchedule,
+    OpenUrl,
     ProposeChange,
     Quit,
     Refresh,
@@ -258,6 +264,41 @@ def schedule_page(detail: JobDetail, open_tickets: int, now: dt.datetime) -> lis
         Section("Next fires", fires or [[("None: paused, or no more fires", "dim")]]),
         Section(f"Recent runs · {len(detail.runs)}" if detail.runs else "Recent runs", runs),
     ]
+
+
+SAFE_URL = re.compile(r"https?://[!-~]+")  # printable ASCII only: no spaces or control bytes
+
+
+def open_url(url: str, run: Callable[..., Any] = subprocess.Popen) -> str:
+    """Open an http(s) link in the browser: open on macOS, xdg-open elsewhere."""
+    if not SAFE_URL.fullmatch(url):
+        return "Not opened: not a plain http(s) link"
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    if shutil.which(opener) is None:
+        return f"Cannot open links here ({opener} is missing): {url}"
+    try:
+        run([opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)  # fmt: skip
+    except OSError as exc:
+        return f"Could not open the link: {exc}"
+    return f"Opened {url}"
+
+
+CLIPBOARDS = (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-b", "-i"])
+
+
+def copy_text(text: str, what: str, run: Callable[..., Any] = subprocess.run) -> str:
+    """Put text on the clipboard (pbcopy, wl-copy, xclip or xsel)."""
+    for tool in CLIPBOARDS:
+        if shutil.which(tool[0]) is None:
+            continue
+        try:
+            run(tool, input=text, text=True, timeout=5, check=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"Could not copy: {exc}"
+        return f"Copied {what} ({len(text.splitlines()) or 1} lines)"
+    return "No clipboard tool found (pbcopy, wl-copy, xclip or xsel)"
 
 
 class Controller:
@@ -760,6 +801,10 @@ class Controller:
                 continue
             done(result)
 
+    def paste(self, text: str) -> None:
+        """Text the terminal says was pasted (bracketed paste): typed into the open box."""
+        self.board.paste(text)
+
     def handle(self, key: str) -> None:
         effect = self.board.handle_key(key)
         if effect is not None:
@@ -855,6 +900,10 @@ class Controller:
                 name = effect.worker
                 self._kicked[name] = self._clock()
                 self._submit(lambda: self.client.run_now(name), self._action_done)
+        elif isinstance(effect, OpenUrl):
+            board.message = open_url(effect.url)
+        elif isinstance(effect, CopyText):
+            board.message = copy_text(effect.text, effect.what)
         elif isinstance(effect, ProposeChange):
             board.message = f"Claude is drafting the change to {effect.job}… (keys still work)"
             job, request = effect.job, effect.request
