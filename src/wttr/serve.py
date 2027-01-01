@@ -31,6 +31,11 @@ from .ask import JOB as ASK_JOB
 from .ask import final_answer, runner_ready
 from .board import worker_job
 from .paths import close_after, data_dir
+from .retry import MAX_TRIES, Retry
+from .retry import delay as retry_delay
+from .retry import load as load_retries
+from .retry import reason as retry_reason
+from .retry import save as save_retries
 from .sanitize import clean_line
 from .storage import Store
 from .tidy import EVERY as TIDY_EVERY
@@ -66,6 +71,12 @@ class Service:
     beat: Path | None = None
     kicked: dict[str, float] = field(default_factory=dict)
     tidied: float = -TIDY_EVERY
+    retries_file: Path | None = None  # kept across restarts when set
+    retries: dict[str, Retry] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.retries_file is not None:
+            self.retries = load_retries(self.retries_file)
 
     def say(self, text: str) -> None:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.clock()))
@@ -81,6 +92,7 @@ class Service:
             self.say(f"agentcron: {jobs.error}")
             return
         self.tidy(jobs)
+        self.retry(jobs)
         self.queues(jobs)
         self.questions(jobs)
 
@@ -96,13 +108,64 @@ class Service:
         for task in merged_prs(self.store):
             self.say(f"closed #{task.id}: its pull request is merged")
 
-    def _kick(self, name: str, why: str) -> None:
+    def _kick(self, name: str, why: str) -> bool:
+        """Start the job; True when agentcron took it."""
         now = self.clock()
         if now - self.kicked.get(name, -KICK_AGAIN) < KICK_AGAIN:
-            return
+            return False
         self.kicked[name] = now
         result = self.client.run_now(name)
         self.say(f"{why}: {result.error or 'started ' + name}")
+        return not result.error
+
+    def retry(self, jobs: JobsResult) -> None:
+        """Jobs whose last run failed because the API could not be reached: start them
+        again with backoff, their tickets queued again. Real failures: the tickets go back
+        to the owner instead of staying "working" for ever."""
+        now, changed = self.clock(), False
+        for job in jobs.jobs:
+            if job.name == ASK_JOB or job.paused or job.last_state in ACTIVE_STATES:
+                continue
+            state = self.retries.get(job.name)
+            if job.last_state in ("", "succeeded"):
+                if state is not None:
+                    del self.retries[job.name]
+                    changed = True
+                continue
+            if job.last_state not in FAILED_STATES or not job.last_run_id:
+                continue
+            if state is not None and state.run == job.last_run_id:
+                if not (state.gave_up or state.started) and now >= state.due:
+                    why = f"try {state.attempt} of {MAX_TRIES} ({state.why})"
+                    if self._kick(job.name, why):
+                        state.started = changed = True
+                continue
+            # A failure not seen before.
+            log = self.client.logs(job.last_run_id)
+            why = retry_reason(log.text) if job.last_state == "failed" else ""
+            attempt = state.attempt + 1 if state is not None and why else 1
+            if not why or attempt > MAX_TRIES:
+                note = (
+                    f"The run failed {MAX_TRIES} times, the last time with: {why}. wttr stopped "
+                    "trying; S starts it again."
+                    if why
+                    else f"The run ended {job.last_state}: o opens its log, S starts it again."
+                )
+                for task in self.store.release_run(job.last_run_id, note, again=False):
+                    self.say(f"#{task.id} is back with you: {job.name} {job.last_state}")
+                self.retries[job.name] = Retry(job.last_run_id, attempt, now, why, gave_up=True)
+                changed = True
+                continue
+            wait = retry_delay(attempt)
+            self.retries[job.name] = Retry(job.last_run_id, attempt, now + wait, why)
+            changed = True
+            at = time.strftime("%H:%M", time.localtime(now + wait))
+            note = f"The run failed: {why}. wttr tries again at {at} (try {attempt})."
+            for task in self.store.release_run(job.last_run_id, note, again=True):
+                self.say(f"#{task.id} queued again after {job.name} failed")
+            self.say(f"{job.name} failed ({why}): try {attempt} at {at}")
+        if changed and self.retries_file is not None:
+            save_retries(self.retries_file, self.retries)
 
     def queues(self, jobs: JobsResult) -> None:
         """Start the ticket runner of every project with queued tickets.
@@ -128,9 +191,20 @@ class Service:
                 continue  # still answering
             log = self.client.logs(q.run_id)
             answer = final_answer(log.text) if not log.error else ""
-            if answer:
+            failed = job.last_run_id == q.run_id and job.last_state == "failed"
+            if failed and retry_reason(log.text):
+                self.store.requeue_question(q.id)  # the API was not reachable: ask again
+                self.say(f"question #{q.id}: {retry_reason(log.text)}; asked again")
+            elif answer:
                 self.store.answer_question(q.id, answer)
                 self.say(f"answered question #{q.id}")
+            elif (
+                job.last_run_id == q.run_id
+                and job.last_state == "failed"
+                and (retry_reason(log.text))
+            ):
+                self.store.requeue_question(q.id)  # the API was not reachable: ask again
+                self.say(f"question #{q.id}: {retry_reason(log.text)}; asked again")
             elif job.last_run_id == q.run_id and (
                 job.last_state in FAILED_STATES or job.last_state == "succeeded"
             ):

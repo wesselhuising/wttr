@@ -533,7 +533,8 @@ def cmd_serve(args: argparse.Namespace, store: Store) -> int:
     imports = AutoImport(db_path(), client, sys.stdout)
     threading.Thread(target=imports.run, name="wttr-auto-import", daemon=True).start()
     try:
-        Service(store, client, beat=heartbeat_path()).run()
+        beat = heartbeat_path()
+        Service(store, client, beat=beat, retries_file=beat.with_name("retries.json")).run()
     except KeyboardInterrupt:
         print("stopped")
     return 0
