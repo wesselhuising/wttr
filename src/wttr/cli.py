@@ -105,7 +105,11 @@ def build_parser() -> argparse.ArgumentParser:
     sess_run = sess_sub.add_parser("run", help="run a job in its project's session (jobs use this)")
     sess_run.add_argument("project")
     sess_run.add_argument("agent", choices=["claude", "codex", "opencode"])
-    sess_run.add_argument("argv", nargs=argparse.REMAINDER, help="-- the CLI and its arguments")
+    sess_run.add_argument(
+        "argv",
+        nargs=argparse.REMAINDER,
+        help="[--compact auto|after|120k] -- the CLI and its arguments",
+    )
     sess_sub.add_parser("list", help="each project's session: agent, runs, since when")
     sess_reset = sess_sub.add_parser("reset", help="forget a session: a fresh start")
     sess_reset.add_argument("project", help="a project, or a job for a per-schedule session")
@@ -535,11 +539,14 @@ def cmd_session(args: argparse.Namespace) -> int:
     from . import session
 
     if args.action == "run":
-        argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+        argv, compact = list(args.argv), "auto"
+        if argv[:1] == ["--compact"] and len(argv) > 1:
+            compact, argv = argv[1], argv[2:]  # before the --: wttr's, not the CLI's
+        argv = argv[1:] if argv[:1] == ["--"] else argv
         if not argv:
             print(f"{PROG} session run: the CLI to run goes after --", file=sys.stderr)
             return 2
-        return session.run(args.project, args.agent, argv, sys.stdin.read())
+        return session.run(args.project, args.agent, argv, sys.stdin.read(), compact=compact)
     if args.action == "reset":
         if session.reset(args.project, args.agent):
             print(f"{args.project}: the next run starts a new session")

@@ -15,6 +15,8 @@ manifest (a person, or an agent during `init`) cannot leave them out or argue ar
                                               # schedule and for the runner
       "tickets": "decide",                    # inbox (default), decide or todo; also per
                                               # schedule: where runs put the tickets they file
+      "compact": "auto",                      # auto (default): the CLI compacts near its limit;
+                                              # after: after every run; 120k: past that size
       "session": "schedule",                  # schedule (default): each job keeps its own
                                               # ongoing session; project: the project's jobs
                                               # share one; new: every run starts blank;
@@ -262,19 +264,32 @@ def _session(value: Any, where: str, default: str) -> str:
     return mode
 
 
+def _compact(value: Any, where: str, default: str) -> str:
+    from .session import compact_limit
+
+    text = _text(value, where, default).strip().lower()
+    try:
+        compact_limit(text)
+    except ValueError:
+        raise ManifestError(f"{where}: auto, after, or a size like 120k") from None
+    return text
+
+
 def _shared(
-    name: str, agent: str, run: str, args: list[str], command: list[str]
+    name: str, agent: str, run: str, args: list[str], command: list[str], compact: str = "auto"
 ) -> tuple[str, list[str], list[str]]:
     """The job run through `wttr session run`: same CLI, same rules, one ongoing session.
 
-    name is the session's: the project's for "project", the job's own for "schedule"."""
+    name is the session's: the project's for "project", the job's own for "schedule".
+    compact other than auto goes to the launcher (auto: the job file stays as it was)."""
     if agent == "claude":
         base = ["claude", *args]
     elif agent == "codex":
         base = ["codex", "exec", *args]
     else:
         base = list(command)
-    return "command", [], ["wttr", "session", "run", name, agent, "--", *base]
+    extra = ["--compact", compact] if compact != "auto" else []
+    return "command", [], ["wttr", "session", "run", name, agent, *extra, "--", *base]
 
 
 def _tickets(value: Any, where: str, default: str) -> str:
@@ -521,6 +536,7 @@ def specs(
     default_tickets = _tickets(data.get("tickets"), "tickets", "inbox")
     default_mode = _permissions(data.get("permissions"), "permissions", "rules")
     default_session = _session(data.get("session"), "session", "schedule")
+    default_compact = _compact(data.get("compact"), "compact", "auto")
     # The owner's instructions for every run of this project, before each schedule's own.
     project_notes = _text(data.get("notes"), "notes")
     denied = _denials(data.get("deny"), "deny", where)
@@ -586,9 +602,10 @@ def specs(
             prompt = _auto_prompt(prompt)
         run, args, command = _build(agent, allow, block, mcp.config, where, mode)
         kind = _session(raw.get("session"), f"{here}.session", default_session)
+        compact = _compact(raw.get("compact"), f"{here}.compact", default_compact)
         if kind != "new":
             run, args, command = _shared(
-                project if kind == "project" else name, agent, run, args, command
+                project if kind == "project" else name, agent, run, args, command, compact
             )
             prompt = SESSION_NOTE.format(who=SESSION_WHO[kind]).lstrip("\n") + "\n" + prompt
         jobs.append(JobSpec(name, cron, prompt, args, timeout, catchup, zone, run, command))
@@ -627,9 +644,10 @@ def specs(
             prompt = _auto_prompt(prompt)
         run, args, command = _build(agent, allow, block, mcp.config, where, mode)
         kind = _session(runner.get("session"), "runner.session", default_session)
+        compact = _compact(runner.get("compact"), "runner.compact", default_compact)
         if kind != "new":
             run, args, command = _shared(
-                project if kind == "project" else name, agent, run, args, command
+                project if kind == "project" else name, agent, run, args, command, compact
             )
             who = SESSION_WHO[kind].replace("this schedule's", "the ticket runner's")
             prompt = SESSION_NOTE.format(who=who).lstrip("\n") + "\n" + prompt

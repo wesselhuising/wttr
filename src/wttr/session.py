@@ -142,19 +142,69 @@ def found_id(line: str) -> str:
     return ""
 
 
-def _run(argv: list[str], out: IO[str]) -> tuple[int, str, str]:
-    """Run the CLI, passing its output through line by line: (exit code, id seen, tail)."""
+def context_size(line: str) -> int:
+    """Tokens in the model's context at one assistant message of Claude's stream-json (what
+    the session weighs now), or 0 when the line says nothing about it."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return 0
+    if not isinstance(event, dict) or event.get("type") != "assistant":
+        return 0
+    message = event.get("message")
+    usage = message.get("usage") if isinstance(message, dict) else None
+    if not isinstance(usage, dict):
+        return 0
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    return sum(int(usage.get(k) or 0) for k in keys if isinstance(usage.get(k) or 0, int))
+
+
+def _run(argv: list[str], out: IO[str]) -> tuple[int, str, str, int]:
+    """Run the CLI, passing its output through line by line:
+    (exit code, id seen, tail, context size at the end)."""
     proc = subprocess.Popen(
         argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
         text=True, bufsize=1,
     )  # fmt: skip
-    seen, tail = "", []  # type: tuple[str, list[str]]
+    seen, tail, size = "", [], 0  # type: tuple[str, list[str], int]
     for line in proc.stdout or ():
         out.write(line)
         out.flush()
         seen = seen or found_id(line)
+        size = context_size(line) or size
         tail = [*tail[-20:], line]
-    return proc.wait(), seen, "".join(tail)
+    return proc.wait(), seen, "".join(tail), size
+
+
+COMPACT = re.compile(r"auto|after|(\d{1,4})k?")
+
+
+def compact_limit(value: str) -> int | None:
+    """None: leave it to the CLI (auto); 0: after every run; else a context size in tokens
+    (120k or 120000) past which the session is compacted after a run."""
+    match = COMPACT.fullmatch(value.strip().lower())
+    if match is None:
+        raise ValueError(f"compact: auto, after, or a size like 120k, not {value!r}")
+    if match.group(0) == "auto":
+        return None
+    if match.group(0) == "after":
+        return 0
+    number = int(match.group(1))
+    return number * 1000 if value.strip().lower().endswith("k") or number < 1000 else number
+
+
+def _compact(base: list[str], session: str, timeout: float = 900) -> bool:
+    """Claude's own /compact on the session, headless; its output stays out of the run log
+    (it would read as the run's final answer)."""
+    try:
+        proc = subprocess.run(
+            [*base, "-p", "/compact", "--resume", session],
+            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+            check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
 
 
 def run(
@@ -166,9 +216,19 @@ def run(
     out: IO[str] | None = None,
     err: IO[str] | None = None,
     env: Mapping[str, str] | None = None,
+    compact: str = "auto",
 ) -> int:
-    """Run one job in the project's session; the CLI's exit code."""
+    """Run one job in the project's session; the CLI's exit code.
+
+    compact: auto leaves it to the CLI (it compacts near its limit); after compacts the
+    session after every good run; a size (120k) once the context is past it. Claude only:
+    Codex and OpenCode compact by themselves."""
     out, err = out or sys.stdout, err or sys.stderr
+    try:
+        limit = compact_limit(compact)
+    except ValueError as exc:
+        print(f"wttr session: {exc}", file=err)
+        return 2
     if agent not in AGENTS:
         print(f"wttr session: agent {agent!r}: one of {', '.join(AGENTS)}", file=err)
         return 2
@@ -179,7 +239,7 @@ def run(
                 "a session of its own",
                 file=err,
             )
-            code, _, _ = _run(command(agent, base, prompt, "", True), out)
+            code, _, _, _ = _run(command(agent, base, prompt, "", True), out)
             return code
         data = load(project, env)
         known = data.get(agent, {}).get("id", "")
@@ -189,7 +249,7 @@ def run(
             new = not session
             if new and agent == "claude":
                 session = str(uuid.uuid4())  # Claude takes the id we choose
-            code, seen, tail = _run(command(agent, base, prompt, session, new), out)
+            code, seen, tail, size = _run(command(agent, base, prompt, session, new), out)
             if not new and code != 0 and MISSING.search(tail):
                 print(f"wttr session: {agent} no longer knows the session: a new one", file=err)
                 continue
@@ -202,9 +262,35 @@ def run(
                     "since": record.get("since") or time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                     "last": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 }
+                if code == 0 and limit is not None:
+                    _after(agent, base, session, size, limit, data[agent], err)
                 save(project, data, env)
             break
         return code
+
+
+def _after(
+    agent: str,
+    base: list[str],
+    session: str,
+    size: int,
+    limit: int,
+    record: dict[str, Any],
+    err: IO[str],
+) -> None:
+    """Compact the session after a run, when its setting asks for it."""
+    if agent != "claude":
+        print(f"wttr session: compact is left to {agent}, which compacts by itself", file=err)
+        return
+    if limit and size < limit:
+        return
+    why = f"the context was {size // 1000}k tokens" if size else "after every run"
+    if _compact(base, session):
+        record["compacted"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        print(f"wttr session: compacted the session ({why})", file=err)
+    else:
+        print("wttr session: compacting the session failed; the next run resumes it whole",
+              file=err)  # fmt: skip
 
 
 def describe(env: Mapping[str, str] | None = None) -> list[str]:
