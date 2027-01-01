@@ -89,7 +89,6 @@ class Mode(enum.Enum):
     CHANGE = "change"
     ASK = "ask"  # the question box (a)
     LINKS = "links"  # enter in a page: open one of its links, or copy a message
-    CHATS = "chats"  # the chats with wttr (A, or c in a chat)
 
 
 @dataclass(frozen=True)
@@ -450,6 +449,7 @@ class Board:
     chat: int = 0  # the chat with wttr the conversation shows; 0: a new one
     chats: list[Chat] = field(default_factory=list)  # the chats list (A)
     chat_row: int = 0
+    ask_focus: str = "box"  # the question box, or "chats": the chats under it (tab)
     pick: int = 0
     today: str = ""  # YYYY-MM-DD: tickets parked in Later until after it stay out of the Inbox
     done_since: str = ""  # Done shows tickets closed since this timestamp; '' shows them all
@@ -764,7 +764,6 @@ class Board:
             Mode.CHANGE: self._change_key,
             Mode.ASK: self._ask_key,
             Mode.LINKS: self._links_key,
-            Mode.CHATS: self._chats_key,
         }[self.mode]
         return handler(key)
 
@@ -772,7 +771,8 @@ class Board:
     LONG = (Mode.COMMENT, Mode.CHANGE, Mode.ASK)  # boxes that keep a paste's lines
 
     def _chats_key(self, key: str) -> Effect | None:
-        """The chats: j/k choose, enter opens, n (or a) starts a new chat, esc back."""
+        """The chats under the question box (tab): j/k choose, enter continues that chat,
+        n starts a new one, tab back to the box, esc closes."""
         if key in ("j", "down"):
             self.chat_row = min(max(0, len(self.chats) - 1), self.chat_row + 1)
         elif key in ("k", "up"):
@@ -781,14 +781,16 @@ class Board:
             self.chat_row = 0
         elif key == "G":
             self.chat_row = max(0, len(self.chats) - 1)
+        elif key == "tab":
+            self.ask_focus = "box"
         elif key in ("esc", "q"):
             self._back()
-        elif key in ("n", "a"):
-            self.chat = 0
+        elif key == "n":
+            self.chat, self.ask_focus = 0, "box"
             return OpenAsk(typing=True, chat=0)
         elif key == "enter" and self.chats:
-            self.chat = self.chats[self.chat_row].id
-            return OpenAsk(chat=self.chat)
+            self.chat, self.ask_focus = self.chats[self.chat_row].id, "box"
+            return OpenAsk(typing=True, chat=self.chat)
         return None
 
     def paste(self, text: str) -> None:
@@ -1170,7 +1172,17 @@ class Board:
             self.input += key
 
     def _ask_key(self, key: str) -> Effect | None:
-        """The question box: enter asks, esc closes, ↑ shows the conversation."""
+        """The question box: enter asks, esc closes, ↑ shows the conversation, tab goes to
+        the chats under it."""
+        if self.ask_focus == "chats":
+            return self._chats_key(key)
+        if key == "tab":
+            if self.chats:
+                self.ask_focus = "chats"
+                self.chat_row = next((i for i, c in enumerate(self.chats) if c.id == self.chat), 0)
+            else:
+                self.message = "No earlier chats yet"
+            return None
         if key == "enter":
             self._back()
             text = self.input.strip()

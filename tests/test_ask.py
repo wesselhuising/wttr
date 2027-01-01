@@ -10,7 +10,7 @@ import pytest
 
 from wttr.agentcron import Client, Job, JobsResult, LogResult
 from wttr.app import Controller
-from wttr.ask import JOB, args, conversation, final_answer, job_change, next_text
+from wttr.ask import JOB, args, conversation, final_answer, job_change, next_text, places
 from wttr.board import Mode
 from wttr.manifest import NEVER
 from wttr.storage import Store, StoreError
@@ -49,7 +49,7 @@ def project(tmp_path: Path, name: str, manifest: bool = True) -> str:
     return str(folder)
 
 
-def test_job_may_look_and_handle_tickets_but_not_write_jobs(tmp_path: Path) -> None:
+def test_job_may_do_what_the_owner_asks_but_not_write_jobs(tmp_path: Path) -> None:
     shop, blog = project(tmp_path, "shop"), project(tmp_path, "blog", manifest=False)
     jobs = JobsResult((Job("shop-ci", repo=shop), Job("blog-x", repo=blog)))
     out = args(jobs, "/cfg/mcp.json", ["cogny"])
@@ -62,10 +62,32 @@ def test_job_may_look_and_handle_tickets_but_not_write_jobs(tmp_path: Path) -> N
     assert not any("blog/wttr.json" in rule for rule in allowed)  # no manifest there
     assert {"Bash(wttr ask --next)", "Bash(wttr add *)", "Bash(wttr rm *)",
             "Bash(agentcron logs *)", "mcp__cogny"} <= set(allowed)  # fmt: skip
-    assert {"Bash(agentcron run*)", "Bash(wttr import)", "Bash(git push*)"} <= set(blocked)
+    assert out[out.index("--permission-mode") + 1] == "auto"  # each action checked, not skipped
+    assert {
+        "Bash(agentcron run*)",
+        "Bash(wttr import*)",
+        "Bash(git push --force*)",
+        "Edit(~/.config/agentcron/**)",
+        "Edit(~/.claude/**)",
+        "Bash(rm -rf *)",
+    } <= set(blocked)
+    assert "Bash(git push*)" not in blocked  # pushing is the owner's call, checked by auto
     assert not any(rule.startswith(("Bash(*", "Bash(bash", "Bash(sh ")) for rule in allowed)
-    assert dirs == [shop, blog]
+    assert dirs == [shop, blog, str(tmp_path)]  # and their folder, for new projects
     assert out[out.index("--mcp-config") + 1] == "/cfg/mcp.json"
+
+
+def test_the_run_is_told_where_things_live(tmp_path: Path) -> None:
+    shop = project(tmp_path, "shop")
+    skill = Path(shop) / ".claude" / "skills" / "seo-check"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: seo-check\n---\n")
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    text = "\n".join(places(JobsResult((Job("shop-ci", repo=shop),)), env))
+    assert f"{tmp_path}/cfg/agentcron/jobs/" in text
+    assert f"wttr.json {shop}/wttr.json" in text and "seo-check" in text
+    assert f"New projects usually go in: {tmp_path}" in text
+    assert f"{tmp_path}/cfg/wttr/settings.json" in text
 
 
 def test_job_change_creates_then_matches(tmp_path: Path) -> None:
