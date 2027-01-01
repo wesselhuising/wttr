@@ -71,7 +71,7 @@ from .editing import config_dir as agentcron_config_dir
 from .manifest import FILE as MANIFEST
 from .manifest import PLACEHOLDER
 from .page import Line, Section, kv, markdown_lines, text_lines
-from .paths import close_after, confirming, done_days, oldest_first
+from .paths import close_after, confirming, done_days, oldest_first, reply_starts
 from .paths import config_dir as wttr_config_dir
 from .render import relative, run_style, short_time, span, took
 from .serve import service_alive
@@ -827,7 +827,7 @@ class Controller:
             name, paused = effect.name, effect.paused
             self._submit(lambda: self.client.set_paused(name, paused), self._action_done)
         elif isinstance(effect, AddComment):
-            task = self.store.reply(effect.task_id, effect.text)
+            task = self.store.reply(effect.task_id, effect.text, starts=reply_starts())
             self.reload(select_id=task.id)
             self._refresh_detail(task)
             if task.status == "done":

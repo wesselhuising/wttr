@@ -455,14 +455,16 @@ class Store:
                 self._db.execute("UPDATE tasks SET until = ? WHERE id = ?", (until or "", task_id))
             return self._require(task_id)
 
-    def reply(self, task_id: int, body: str) -> Task:
+    def reply(self, task_id: int, body: str, *, starts: bool = False) -> Task:
         """The owner's reply, which decides what happens next: "done" (or close, fixed, …)
         closes the ticket; any other reply to a ticket waiting for them, or parked in Later,
-        hands it back to the project's ticket runner with that answer."""
+        hands it back to the project's ticket runner with that answer. With starts
+        (WTTR_REPLY_STARTS), any reply to an open ticket of a project does."""
         task = self._require(task_id)
         if closes(body):
             return self.comment(task_id, body, status="done", agent="")
-        if task.project and task.status != "done" and (task.agent == "waiting" or task.until):
+        handed = task.agent == "waiting" or bool(task.until) or (starts and task.agent == "")
+        if task.project and task.status != "done" and handed:
             task = self.comment(task_id, body)
             return self.start(task_id)
         return self.comment(task_id, body)

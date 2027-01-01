@@ -501,6 +501,11 @@ only tickets you move to To do are ever worked on.
 
 ## Settings
 
+Set them with `wttr settings <name> <value>` (for example `wttr settings reply-starts on`);
+`wttr settings` shows them all. They are kept in `~/.config/wttr/settings.json`, so the board,
+the CLI and `wttr serve` read the same. A `WTTR_*` variable in your shell still wins, and an
+empty value removes a setting.
+
 | Variable | Default |
 |---|---|
 | `WTTR_DB` | `$XDG_DATA_HOME/wttr/board.db`, else `~/.local/share/wttr/board.db` |
@@ -508,6 +513,7 @@ only tickets you move to To do are ever worked on.
 | `WTTR_COMMENTS` | newest first: a ticket's conversation starts with the latest message. Set to `oldest` to read it from the first message down. |
 | `WTTR_DONE_DAYS` | `7`: Done shows tickets closed in the last 7 days; older ones stay searchable with `/` and `wttr list --all`. `0` shows them all. |
 | `WTTR_CLOSE_AFTER` | `3`: a schedule's report closes after 3 good runs of that schedule that did not report it again. `0` never closes. |
+| `WTTR_REPLY_STARTS` | off: a reply hands a ticket back to its runner only when it waits for you (or is parked). Set to `1` and every reply of yours (except `done`) sends the ticket straight to To do, where its runner picks it up. |
 | `WTTR_CONFIRM` | off: wttr acts without asking. Set to `1` to answer y/N before a delete, a run, a cancel or starting a ticket in the board, and before `wttr init` and `wttr import` write anything. |
 
 agentcron strips `AGENTCRON_*` variables from runs, so wttr uses its own prefix. Before a
