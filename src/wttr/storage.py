@@ -24,6 +24,7 @@ STATUS_LABELS = {"inbox": "Inbox", "todo": "To do", "doing": "Doing", "done": "D
 MAX_TITLE = 200
 MAX_BODY = 20_000
 MAX_NAME = 200
+IDS_PER_QUERY = 500  # ids bound in one IN (...): old SQLite builds allow only 999 parameters
 
 # One tuple of statements per schema version: MIGRATIONS[0] brings a new database to version 1.
 # Never edit a released migration; append a new one.
@@ -354,6 +355,48 @@ class Store:
             (task_id,),
         )
         return [Comment(r["author"], r["body"], r["run_id"], r["created_at"]) for r in rows]
+
+    def open_and_recent_done(self, done: int) -> list[Task]:
+        """Open tasks, then the `done` newest done ones; each part newest first, as tasks()."""
+        rows = self._db.execute(
+            "SELECT * FROM tasks WHERE status IN ('inbox', 'todo', 'doing')"
+            " ORDER BY updated_at DESC, id DESC"
+        ).fetchall()
+        rows += self._db.execute(
+            "SELECT * FROM tasks WHERE status = 'done' ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (done,),
+        ).fetchall()
+        return [Task.from_row(row) for row in rows]
+
+    def _by_task(self, sql: str, task_ids: list[int]) -> Iterator[sqlite3.Row]:
+        """Rows of `sql` (with {ids} for the placeholders) for task_ids, in chunks that stay
+        under SQLite's limit on query parameters."""
+        for start in range(0, len(task_ids), IDS_PER_QUERY):
+            chunk = task_ids[start : start + IDS_PER_QUERY]
+            yield from self._db.execute(sql.format(ids=", ".join("?" * len(chunk))), chunk)
+
+    def sightings_of(self, task_ids: list[int]) -> dict[int, list[Sighting]]:
+        """sightings() of many tasks at once; tasks without any are left out."""
+        found: dict[int, list[Sighting]] = {}
+        sql = (
+            "SELECT task_id, job, run_id, seen_at FROM sightings"
+            " WHERE task_id IN ({ids}) ORDER BY task_id, seen_at, id"
+        )
+        for r in self._by_task(sql, task_ids):
+            found.setdefault(r["task_id"], []).append(Sighting(r["job"], r["run_id"], r["seen_at"]))
+        return found
+
+    def comments_of(self, task_ids: list[int]) -> dict[int, list[Comment]]:
+        """comments() of many tasks at once; tasks without any are left out."""
+        found: dict[int, list[Comment]] = {}
+        sql = (
+            "SELECT task_id, author, body, run_id, created_at FROM comments"
+            " WHERE task_id IN ({ids}) ORDER BY task_id, created_at, id"
+        )
+        for r in self._by_task(sql, task_ids):
+            comment = Comment(r["author"], r["body"], r["run_id"], r["created_at"])
+            found.setdefault(r["task_id"], []).append(comment)
+        return found
 
     def comment_counts(self) -> dict[int, int]:
         rows = self._db.execute("SELECT task_id, COUNT(*) AS n FROM comments GROUP BY task_id")

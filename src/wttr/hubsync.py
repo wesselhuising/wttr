@@ -31,6 +31,7 @@ EVERY = 15  # seconds between syncs
 FULL_EVERY = 300  # push the whole board at least this often, even unchanged
 DONE_KEPT = 100  # done tickets sent, newest first
 TIMEOUT = 20
+HUB_LIMIT = 8 * 1024 * 1024  # the hub turns away bigger bodies (hub.MAX_SYNC)
 
 
 def config_path(env: Mapping[str, str] | None = None) -> Path:
@@ -62,16 +63,16 @@ def connected(env: Mapping[str, str] | None = None) -> dict[str, str] | None:
 
 def board(store: Store, client: Client) -> dict[str, Any]:
     """The snapshot a hub gets."""
-    tickets = store.tasks()
-    done = [t for t in tickets if t.status == "done"][:DONE_KEPT]
-    kept = [t for t in tickets if t.status != "done"] + done
+    kept = store.open_and_recent_done(DONE_KEPT)
+    ids = [t.id for t in kept]
+    comments, sightings = store.comments_of(ids), store.sightings_of(ids)
     jobs = client.list_jobs()
     return {
         "tickets": [
             {
                 **asdict(t),
-                "comments": [asdict(c) for c in store.comments(t.id)],
-                "sightings": [asdict(s) for s in store.sightings(t.id)],
+                "comments": [asdict(c) for c in comments.get(t.id, [])],
+                "sightings": [asdict(s) for s in sightings.get(t.id, [])],
             }
             for t in kept
         ],
@@ -106,6 +107,7 @@ class Sync:
     _sent: str = ""
     _sent_at: float = -1e9
     _failing: bool = False
+    _too_big: bool = False  # said once until the board fits again
 
     def once(self) -> str:
         """One sync: 'full', 'unchanged', 'off' (no hub) or 'failed'."""
@@ -114,9 +116,23 @@ class Sync:
             return "off"
         with Store(self.db) as store:
             snapshot = board(store, self.client)
-        digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+        encoded = json.dumps(snapshot, sort_keys=True).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
         now = self.clock()
         full = digest != self._sent or now - self._sent_at >= FULL_EVERY
+        if full and len(encoded) + 1024 > HUB_LIMIT:  # the hub would cut the push off
+            if not self._too_big:
+                mib = len(encoded) / 1024 / 1024
+                limit = HUB_LIMIT // 1024 // 1024
+                print(
+                    f"hub {hub['url']}: board is {mib:.1f} MiB, over the hub's {limit} MiB"
+                    " limit; not sent (fewer open tickets or comments make it fit)",
+                    file=self.out,
+                    flush=True,
+                )
+            self._too_big = self._failing = True
+            return "failed"
+        self._too_big = False
         body: dict[str, Any] = {"version": __version__}
         if full:
             body["board"] = snapshot
