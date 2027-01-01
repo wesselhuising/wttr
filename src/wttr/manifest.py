@@ -386,6 +386,9 @@ Rules:
 - Never force-push.{no_main}
 - You cannot change any agentcron job's permissions, yours included. If a ticket needs that,
   do the code part, then --ask, naming exactly which job needs which permission.
+- Never ask the owner to run a command: they answer in the board. When your merged change
+  to wttr.json waits to be imported (new rules or a new job), hand back with --ask, say
+  what the import changes, and end with: Reply yes to import it. Their yes imports it.
 - File new problems you notice but will not fix with wttr add.
 """
 

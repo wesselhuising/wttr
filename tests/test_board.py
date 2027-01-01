@@ -751,3 +751,11 @@ def test_tab_moves_between_the_box_and_the_chats_under_it(board: Board) -> None:
     assert board.ask_focus == "box"
     press(board, "tab", "esc")
     assert board.mode is not Mode.ASK
+
+
+def test_y_on_a_ticket_says_yes(board: Board) -> None:
+    from wttr.board import AddComment
+
+    board.set_tasks([task(1, "Add a security schedule", project="shop")])
+    board.open_pager("#1", [], task_id=1)
+    assert press(board, "y") == [AddComment(1, "Yes.")]

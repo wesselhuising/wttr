@@ -62,8 +62,8 @@ SCHEDULE_HINTS = (
     ("q", "quit"),
 )
 TICKET_PAGER_HINTS = (
+    ("y", "yes"),
     ("j/k", "scroll"),
-    ("enter", "links / copy"),
     ("enter", "links / copy"),
     ("c", "comment"),
     ("S", "start Claude"),

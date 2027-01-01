@@ -38,6 +38,7 @@ from .agentcron import (
     parse_time,
     project_of,
 )
+from .approval import approves
 from .ask import JOB as ASK_JOB
 from .ask import PROMPT as ASK_PROMPT
 from .ask import TIMEOUT as ASK_TIMEOUT
@@ -966,6 +967,8 @@ class Controller:
             elif task.agent == "queued":
                 board.message = f"Handed #{task.id} back to {worker_job(task.project, board.jobs)}"
                 self._continue_queues()
+            elif approves(effect.text) and self.store.asks_import(task.id):
+                board.message = f"Approved #{task.id}: wttr serve imports it within 5 minutes"
             else:
                 board.message = f"Commented on #{task.id}"
         elif isinstance(effect, StartTicket):

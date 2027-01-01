@@ -144,11 +144,12 @@ def test_a_new_rule_waits_for_the_owner(world: Any) -> None:
     assert 'schedule = "0 9 * * *"' in job_file(world)
     [ticket] = tickets(world)
     assert ticket.title == autoimport.HELD_TITLE and ticket.seen == 1
-    assert "Now allowed: Bash(rm *)" in ticket.body and "wttr import --main" in ticket.body
+    assert "Now allowed: Bash(rm *)" in ticket.body and "reply yes here" in ticket.body
+    assert "wttr import" not in ticket.body  # the owner answers in the board, no commands
     assert "by Tester: more rights" in ticket.body
     assert "schedule:" in ticket.body and '"0 9 * * *" → "0 10 * * *"' in ticket.body
     assert "--allowedTools" not in ticket.body  # words, not the job file
-    # The owner looks and imports exactly main's file.
+    # The owner looks and imports exactly main's file (here by hand, as before).
     manifest, _ = autoimport.main_manifest(repo, fetch=False)
     run_import(repo, check=False, client=cast(Client, client), env=env, ask=lambda _: "y",
                out=io.StringIO(), home=world[0], manifest=manifest)  # fmt: skip
@@ -156,6 +157,48 @@ def test_a_new_rule_waits_for_the_owner(world: Any) -> None:
     a.round()  # nothing waits any more: the ticket closes itself
     [ticket] = tickets(world)
     assert ticket.status == "done"
+
+
+def test_the_owners_yes_on_the_board_imports_what_waits(world: Any) -> None:
+    _, repo, _, _ = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["allow"].append("Bash(rm *)")
+    commit(repo, data, "more rights")
+    a, _ = auto(world)
+    a.round()
+    [ticket] = tickets(world)
+    with Store(world[0] / "board.db") as store:
+        store.reply(ticket.id, "why does it need rm?")  # a question is not a yes
+    a.round()
+    assert "Bash(rm *)" not in job_file(world)
+    with Store(world[0] / "board.db") as store:
+        task = store.reply(ticket.id, "yes, merge it and proceed")
+        assert task.agent == "" and task.status == "inbox"  # not handed to the runner
+    a.round()
+    assert "Bash(rm *)" in job_file(world)  # imported on the owner's yes
+    [ticket] = tickets(world)
+    assert ticket.status == "done"
+    with Store(world[0] / "board.db") as store:
+        assert "Imported on your OK" in store.comments(ticket.id)[-1].body
+
+
+def test_a_yes_to_a_runner_asking_for_the_import_counts_too(world: Any) -> None:
+    _, repo, _, _ = world
+    data = json.loads(json.dumps(MANIFEST))
+    data["schedules"]["a"]["allow"].append("Bash(rm *)")
+    commit(repo, data, "more rights")
+    a, _ = auto(world)
+    with Store(world[0] / "board.db") as store:
+        task = store.add("Add a security schedule", project="shop").task
+        store.start(task.id)
+        ask = "Merged. It does not run yet: approve the new rules. Reply yes to import it."
+        store.comment(task.id, ask, author="shop-tickets", status="inbox", agent="waiting")
+        store.reply(task.id, "go ahead", starts=True)
+        assert store.get(task.id).agent == "waiting"  # type: ignore[union-attr]  # not restarted
+    a.round()
+    assert "Bash(rm *)" in job_file(world)
+    done = [t for t in tickets(world) if t.title == "Add a security schedule"]
+    assert done[0].status == "done"
 
 
 def test_a_new_schedule_within_the_rules_is_imported_and_a_wider_one_waits(world: Any) -> None:
