@@ -39,8 +39,9 @@ HINTS: tuple[tuple[str, str], ...] = (
     ("n", "new"),
     ("c", "comment"),
     ("S", "start Claude"),
-    ("d", "close"),
-    ("x", "delete"),
+    ("x", "close"),
+    ("dd", "delete"),
+    ("V", "select"),
     ("/", "filter"),
     ("P", "project"),
     ("tab", "schedules"),
@@ -67,8 +68,8 @@ TICKET_PAGER_HINTS = (
     ("enter", "links / copy"),
     ("c", "comment"),
     ("S", "start Claude"),
-    ("d", "close"),
-    ("x", "delete"),
+    ("x", "close"),
+    ("dd", "delete"),
     ("o", "run log"),
     ("q", "back"),
 )
@@ -428,10 +429,11 @@ def _column_rows(
     top = max(0, selected - visible + 1)
     if not tickets:
         rows.append(_row(width, (" nothing here", "dim")))
+    picked = {t.id for t in board.chosen} if active and board.anchor is not None else set()
     for row, task in enumerate(tickets[top : top + visible], start=top):
         on = active and row == selected and board.focus == "tickets"
         comments = board.comment_counts.get(task.id, 0)
-        title, meta = _ticket_lines(task, on, ticket_h == 1, comments, now)
+        title, meta = _ticket_lines(task, on or task.id in picked, ticket_h == 1, comments, now)
         if boxed:
             pad_style = "selected" if on else "normal"
             rows += _box(width, "", [[*title, (" ", pad_style)], [*meta, (" ", pad_style)]], on)
@@ -693,6 +695,11 @@ def _footer(board: Board) -> Row:
         if board.listing.typing:
             return _row(width, (" /", "key"), (board.listing.filter + "▏", "normal"))
         return _hints(width, LIST_HINTS)
+    if board.anchor is not None and board.focus == "tickets":
+        count = len(board.chosen)
+        return _row(width, (f" {count} selected ", "key"), *_hints(width, SELECTION_HINTS)[1:])
+    if board.pending == "d":
+        return _row(width, (" d", "key"), ("  d again deletes · any other key cancels", "dim"))
     return _hints(width, SCHEDULE_HINTS if board.focus == "schedules" else HINTS)
 
 
@@ -752,6 +759,10 @@ def render(board: Board, now: dt.datetime) -> list[Row]:
     return rows[:height]
 
 
+SELECTION_HINTS = (
+    ("J/K", "extend"), ("H/L", "move"), ("x", "close"), ("dd", "delete"), ("S", "start Claude"),
+    ("esc", "clear"),
+)  # fmt: skip
 CHATS_HINTS = (
     ("enter", "continue this chat"), ("n", "new chat"), ("j/k", "choose"),
     ("tab", "back to the box"), ("esc", "close"),

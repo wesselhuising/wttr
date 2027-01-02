@@ -60,7 +60,7 @@ def test_L_and_H_persist(store: Store) -> None:
     moved = store.get(2)
     assert moved is not None and moved.status == "todo"
     assert c.board.col == 1 and c.board.selected is not None and c.board.selected.id == 2
-    assert c.board.message == "Moved #2 to To do"
+    assert c.board.message == "Moved #2 to To do · u undoes it"
     c.handle("L")
     c.handle("L")
     assert store.get(2).status == "done"  # type: ignore[union-attr]
@@ -78,10 +78,11 @@ def test_reopening_a_duplicate_shows_an_error(store: Store) -> None:
     assert store.get(2).status == "done"  # type: ignore[union-attr]
 
 
-def test_x_deletes_and_u_brings_it_back(store: Store) -> None:
+def test_dd_deletes_and_u_brings_it_back(store: Store) -> None:
     c = make(store)
     store.comment(2, "keep this")
-    c.handle("x")
+    c.handle("d")
+    c.handle("d")
     assert store.get(2) is None
     assert c.board.message == "Deleted #2 · u undoes it"
     assert c.board.selected is not None and c.board.selected.id == 1
@@ -94,13 +95,15 @@ def test_x_deletes_and_u_brings_it_back(store: Store) -> None:
     assert c.board.message == "Nothing to undo"
 
 
-def test_with_confirm_x_asks_and_n_keeps(store: Store) -> None:
+def test_with_confirm_dd_asks_and_n_keeps(store: Store) -> None:
     c = make(store)
     c.board.confirm_actions = True
-    c.handle("x")
+    c.handle("d")
+    c.handle("d")
     c.handle("n")
     assert store.get(2) is not None
-    c.handle("x")
+    c.handle("d")
+    c.handle("d")
     c.handle("y")
     assert store.get(2) is None
 
@@ -838,3 +841,24 @@ def test_a_read_that_finishes_late_is_not_shown(store: Store) -> None:
     pager = c.board.pager
     assert pager is not None and "Claude  step 2" in pager.lines
     assert [line for line in plain(pager.sections[-1]) if "step" in line][-1].endswith("step 2")
+
+
+def test_a_selection_moves_together_and_u_undoes_it_all(store: Store) -> None:
+    c = make(store)
+    tickets = [t.id for t in c.board.column(0)]
+    assert len(tickets) >= 2
+    c.handle("g")
+    c.handle("J")
+    c.handle("x")
+    assert all(store.get(i).status == "done" for i in tickets[:2])  # type: ignore[union-attr]
+    assert c.board.message == "Moved to Done: 2 tickets · u undoes it"
+    c.handle("u")
+    assert all(store.get(i).status == "inbox" for i in tickets[:2])  # type: ignore[union-attr]
+    assert c.board.message == "Brought back 2 tickets"
+    c.handle("g")
+    c.handle("J")
+    c.handle("d")
+    c.handle("d")
+    assert all(store.get(i) is None for i in tickets[:2])
+    c.handle("u")
+    assert all(store.get(i) is not None for i in tickets[:2])

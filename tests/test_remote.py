@@ -141,7 +141,8 @@ def test_the_board_works_over_the_api(server: tuple[Http, FakeClient, Path]) -> 
     c.poll()
     assert [t.title for t in c.board.tasks] == ["newer", "older"]
     assert c.board.jobs is not None and c.board.jobs.get("shop-ci") is not None
-    c.handle("x")  # delete the selected ticket, then bring it back
+    c.handle("d")  # dd: delete the selected ticket, then bring it back
+    c.handle("d")
     assert c.board.message.startswith("Deleted #2")
     c.handle("u")
     assert c.board.message == "Brought back #2"
