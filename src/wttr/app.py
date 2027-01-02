@@ -49,6 +49,7 @@ from .board import (
     AddComment,
     ApplyChange,
     AskQuestion,
+    Batch,
     Board,
     CancelRun,
     CopyText,
@@ -376,11 +377,53 @@ class Controller:
         self._proposal: Proposal | None = None
         self._ask_at, self._ask_out = clock(), False
         self._imports_text = ""
-        self._deleted: Deleted | None = None  # the last deleted ticket, for u
+        self._undo: list[list[Deleted | Task]] = []  # u: what deletes, closes, moves undo to
         self._woken_at, self._tidied_at = clock() - 60, clock()  # quiet reports: in 10 min
         self.reload()
 
     # -- ask wttr ---------------------------------------------------------------------------
+
+    def _batch(self, effect: Batch) -> None:
+        """A selection's action: every ticket, one message, one undo, each runner once."""
+        board = self.board
+        steps: list[Deleted | Task] = []
+        workers: set[str] = set()
+        done = 0
+        for one in effect.effects:
+            try:
+                if isinstance(one, Delete):
+                    kept = self.store.snapshot(one.task_id)
+                    if self.store.delete(one.task_id) and kept is not None:
+                        steps.append(kept)
+                        done += 1
+                    continue
+                before = self.store.get(one.task_id)
+                if isinstance(one, Move):
+                    self.store.move(one.task_id, one.status)
+                else:
+                    self.store.start(one.task_id)
+                    workers.add(one.worker)
+                if before is not None:
+                    steps.append(before)
+                done += 1
+            except StoreError:
+                continue  # gone or busy meanwhile: the rest still happens
+        if steps:
+            self._undo.append(steps)
+        for name in sorted(workers):
+            job = board.jobs.get(name) if board.jobs else None
+            if job is None or job.last_state not in ACTIVE_STATES:
+                self._kicked[name] = self._clock()
+                self._submit(functools.partial(self.client.run_now, name), self._action_done)
+        self.reload()
+        first = effect.effects[0] if effect.effects else None
+        what = (
+            "Deleted" if isinstance(first, Delete)
+            else "Queued" if isinstance(first, StartTicket)
+            else f"Moved to {STATUS_LABELS[first.status]}" if isinstance(first, Move)
+            else "Did"
+        )  # fmt: skip
+        board.message = f"{what}: {done} tickets · u undoes it"
 
     def open_conversation(self) -> None:
         board = self.board
@@ -904,27 +947,41 @@ class Controller:
             self.request_jobs()
             board.message = "Reloaded"
         elif isinstance(effect, Move):
+            before = self.store.get(effect.task_id)
             task = self.store.move(effect.task_id, effect.status)
+            if before is not None:
+                self._undo.append([before])
             self.reload(select_id=task.id)
             self._refresh_detail(task)
-            board.message = f"Moved #{task.id} to {STATUS_LABELS[task.status]}"
+            board.message = f"Moved #{task.id} to {STATUS_LABELS[task.status]} · u undoes it"
         elif isinstance(effect, Delete):
             kept = self.store.snapshot(effect.task_id)
             deleted = self.store.delete(effect.task_id)
             self.reload()
             if deleted and kept is not None:
-                self._deleted = kept
+                self._undo.append([kept])
                 board.message = f"Deleted #{effect.task_id} · u undoes it"
             else:
                 board.message = "Already gone"
+        elif isinstance(effect, Batch):
+            self._batch(effect)
         elif isinstance(effect, Undo):
-            if self._deleted is None:
+            if not self._undo:
                 board.message = "Nothing to undo"
                 return
-            restored = self.store.restore(self._deleted)
-            self._deleted = None
-            self.reload(select_id=restored.id)
-            board.message = f"Brought back #{restored.id}"
+            steps = self._undo.pop()
+            for step in steps:
+                if isinstance(step, Deleted):
+                    self.store.restore(step)
+                else:  # a ticket as it was before a move, close or start
+                    self.store.move(step.id, step.status)
+                    if step.agent == "queued":
+                        self.store.start(step.id)
+            first = steps[0]
+            first_id = int(first.task["id"]) if isinstance(first, Deleted) else first.id
+            self.reload(select_id=first_id)
+            n = len(steps)
+            board.message = f"Brought back #{first_id}" if n == 1 else f"Brought back {n} tickets"
         elif isinstance(effect, Create):
             result = self.store.add(effect.title, project=board.project)
             self.reload(select_id=result.task.id)

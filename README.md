@@ -170,14 +170,17 @@ only you can read and passes it to the runs.
 |---|---|
 | `a` | **ask wttr**: a box to type in (paste a whole plan: its lines are kept) with your earlier chats under it. `tab` moves between the box and the chats: `enter` on a chat continues it, `n` starts a new one. wttr's own job answers live, without leaving the board (see below) |
 | `A` | the same, with the chats chosen |
-| `d` | close a ticket (to Done) |
+| `x` | close a ticket (to Done), like ticking it off |
+| `dd` | delete a ticket, like deleting a line in vim |
+| `u` | undo the last delete, close or move (a whole selection at once) |
+| `V`, `J/K` | **select tickets**, like vim: `V` starts a selection, `J`/`K` (shift + `j`/`k`) start or extend it, `j`/`k` extend it. `H/L`, `x`, `dd` and `S` then act on every selected ticket (one question before a delete). `esc` clears it |
 | `h/l`, `j/k` | column, ticket |
 | `H/L` | move a ticket; into To do starts an agent on it |
 | `enter` | the ticket: details, the conversation with the agent, who reported it |
-| `enter` in a page | **links and copy**: a box with the page's links (`enter` opens one in your browser, `c` copies it) and each message (`enter` copies it to the clipboard), plus the whole page. `1`–`9` open a link straight away. Pasting into a box (comment, ask, filter) keeps a pasted text together: its newlines become spaces and never send it half-way |
+| `enter` in a page | **links and copy**: a box with the page's links (`enter` opens one in your browser, `c` copies it) and each message (`enter` copies it to the clipboard), plus the whole page. `1`–`9` open a link straight away. Pasting into a box keeps a pasted text together and never sends it half-way |
 | `c` | reply on the ticket: `done` (or close, fixed) closes it; anything else hands a ticket that waits for you back to its runner, with your answer |
 | `S` | start an agent on the ticket |
-| `n`, `x`, `u`, `/` | new ticket, delete, undo the delete, filter |
+| `n`, `/` | new ticket, filter |
 | `tab` | the **Up next** box: the few schedules that run soonest (a failed one first, it needs you): `enter` details, `R` run now, `p` pause, `c` cancel a run, `o` last log |
 | `s` | **all schedules**, grouped by project, soonest first, each with how often it runs (daily 09:13, weekly Mon 09:13, hourly :07, on demand): `h`/`l` fold a project, `zM`/`zR` fold all or none, `/` filter, and the same keys on the chosen one. The board stays the same size however many schedules you add |
 | `e` | on a schedule: say what to change; an agent edits copies of the job and its skill, you see the diff, `y` applies |

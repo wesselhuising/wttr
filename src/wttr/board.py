@@ -145,6 +145,13 @@ class Move:
 
 
 @dataclass(frozen=True)
+class Batch:
+    """Several ticket actions at once (a selection): one message, one undo."""
+
+    effects: tuple[Move | Delete | StartTicket, ...]
+
+
+@dataclass(frozen=True)
 class Delete:
     task_id: int
 
@@ -255,7 +262,7 @@ class OpenRuns:
 Effect = Union[
     Quit, Refresh, Move, Delete, Create, OpenDetail, OpenLog, OpenSchedule, RunJob, SetPaused,
     CancelRun, OpenRuns, Undo, AskQuestion, OpenAsk, OpenChats, ImportChanges, AddComment,
-    StartTicket, ProposeChange, ApplyChange, DraftWorker, OpenUrl, CopyText,
+    StartTicket, ProposeChange, ApplyChange, DraftWorker, Batch, OpenUrl, CopyText,
 ]  # fmt: skip
 
 
@@ -286,14 +293,19 @@ HELP: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("j / k", "next / previous ticket (or ↓ ↑)"),
             ("g / G", "first / last ticket in the column"),
             ("H / L", "move the ticket one column left / right"),
+            (
+                "V / J / K",
+                "select tickets, like vim: V starts, J / K (or j / k) extend; the keys "
+                "below act on all of them; esc clears",
+            ),
             ("enter", "open the ticket: details and the runs that reported it"),
             ("o", "open the log of the run that last reported the ticket"),
             ("n", "new ticket in Inbox"),
             ("c", "comment on the ticket: feedback for you or for Claude"),
             ("S", "start Claude on the ticket; moving it into To do does the same"),
-            ("d", "close the ticket: move it to Done"),
-            ("x", "delete the ticket; u brings it back"),
-            ("u", "undo the last delete"),
+            ("x", "close the ticket: move it to Done"),
+            ("dd", "delete the ticket"),
+            ("u", "undo the last delete, close or move"),
             ("/", "filter tickets; enter keeps it, esc clears it"),
             ("P", "show one project, the next, … then all again"),
             ("r", "reload tickets and schedules"),
@@ -450,6 +462,8 @@ class Board:
     chats: list[Chat] = field(default_factory=list)  # the chats list (A)
     chat_row: int = 0
     ask_focus: str = "box"  # the question box, or "chats": the chats under it (tab)
+    anchor: int | None = None  # V, J or K: the row a selection started at, in this column
+    pending: str = ""  # d pressed: dd deletes
     pick: int = 0
     today: str = ""  # YYYY-MM-DD: tickets parked in Later until after it stay out of the Inbox
     done_since: str = ""  # Done shows tickets closed since this timestamp; '' shows them all
@@ -861,18 +875,78 @@ class Board:
         return next((t for t in self.tasks if t.id == task_id), None)
 
     def _ticket_action(self, task: Task, key: str) -> Effect | None:
-        """c comments; S starts the ticket runner; d closes (to Done); x deletes."""
+        """c comments; S starts the ticket runner; x closes (to Done); dd deletes."""
         if key == "c":
             self.mode, self.input, self.comment_on = Mode.COMMENT, "", task.id
             return None
-        if key == "d":
+        if key == "x":
             if task.status == "done":
                 self.message = f"#{task.id} is already done"
                 return None
             return Move(task.id, "done")
-        if key == "x":
-            return self._ask(f"Delete #{task.id} “{task.title}”?", Delete(task.id), "Not deleted")
+        if key == "dd":
+            return self._delete([task])
         return self._start(task, ask=True)
+
+    @property
+    def chosen(self) -> list[Task]:
+        """The selected tickets (V, J, K), or the one under the cursor."""
+        tickets = self.column(self.col)
+        if self.anchor is None or not tickets:
+            task = self.selected
+            return [task] if task is not None else []
+        low, high = sorted((min(self.anchor, len(tickets) - 1), self.rows[self.col]))
+        return tickets[low : high + 1]
+
+    def _delete(self, tasks: list[Task]) -> Effect | None:
+        self.anchor = None
+        if not tasks:
+            self.message = "No ticket selected"
+            return None
+        if len(tasks) == 1:
+            task = tasks[0]
+            return self._ask(f"Delete #{task.id} “{task.title}”?", Delete(task.id), "Not deleted")
+        effect = Batch(tuple(Delete(t.id) for t in tasks))
+        return self._ask(f"Delete these {len(tasks)} tickets?", effect, "Not deleted")
+
+    def _on_selection(self, key: str) -> Effect | None:
+        """H / L move, x closes, S starts: every selected ticket at once."""
+        tasks, self.anchor = self.chosen, None
+        effects: list[Move | Delete | StartTicket] = []
+        if key == "x":
+            effects = [Move(t.id, "done") for t in tasks if t.status != "done"]
+        elif key in ("H", "L"):
+            target = self.col + (-1 if key == "H" else 1)
+            if not 0 <= target < COLUMNS:
+                self.message = f"Already in {STATUS_LABELS[STATUSES[self.col]]}"
+                return None
+            status = STATUSES[target]
+            for t in tasks:
+                worker = worker_job(t.project, self.jobs) if t.project else ""
+                runner = self.jobs.get(worker) if self.jobs and worker else None
+                if status == "todo" and runner is not None and not self._runner_broken(worker):
+                    if t.agent != "working":
+                        effects.append(StartTicket(t.id, worker))
+                else:
+                    effects.append(Move(t.id, status))
+        else:  # S
+            for t in tasks:
+                worker = worker_job(t.project, self.jobs) if t.project else ""
+                runner = self.jobs.get(worker) if self.jobs and worker else None
+                if runner is not None and t.agent != "working" and not self._runner_broken(worker):
+                    effects.append(StartTicket(t.id, worker))
+            skipped = len(tasks) - len(effects)
+            if not effects:
+                self.message = "None of these can be started (no ticket runner, or working)"
+                return None
+            if skipped:
+                self.message = f"{skipped} of them cannot be started: skipped"
+            question = f"Start Claude on these {len(effects)} tickets?"
+            return self._ask(question, Batch(tuple(effects)), "Not started")
+        if not effects:
+            self.message = "Nothing to do for these tickets"
+            return None
+        return Batch(tuple(effects))
 
     def _start(self, task: Task, *, ask: bool) -> Effect | None:
         """Queue the ticket for its project's ticket runner (setting one up first if needed)."""
@@ -1100,6 +1174,34 @@ class Board:
             if key not in ("q", "?", "r"):
                 self.focus = "tickets"
         task = self.selected
+        pending, self.pending = self.pending, ""
+        if pending == "d" and key == "d":
+            return self._delete(self.chosen)
+        if key in ("h", "left", "l", "right", "/", "esc") and self.anchor is not None:
+            self.anchor = None  # a selection stays in its column
+            if key == "esc":
+                return None
+        if key == "V":
+            self.anchor = None if self.anchor is not None else self.rows[self.col]
+            return None
+        if key in ("J", "K"):
+            if task is None:
+                self.message = "No ticket selected"
+                return None
+            if self.anchor is None:
+                self.anchor = self.rows[self.col]
+            key = "j" if key == "J" else "k"
+        if key == "d":
+            if task is None:
+                self.message = "No ticket selected"
+            else:
+                self.pending = "d"
+            return None
+        if self.anchor is not None and key in ("H", "L", "x", "S"):
+            return self._on_selection(key)
+        if self.anchor is not None and key in ("c", "enter", "o"):
+            self.message = "That acts on one ticket: esc clears the selection"
+            return None
         if key in ("h", "left"):
             self.col = max(0, self.col - 1)
         elif key in ("l", "right"):
@@ -1141,7 +1243,7 @@ class Board:
                 return OpenLog(task.run_id)
         elif key == "n":
             self.mode, self.input = Mode.NEW, ""
-        elif key in ("c", "S", "d", "x"):
+        elif key in ("c", "S", "x"):
             if task is None:
                 self.message = "No ticket selected"
             else:
@@ -1265,6 +1367,8 @@ class Board:
         return None
 
     def _pager_key(self, key: str) -> Effect | None:
+        if key != "d":
+            self.pending = ""
         pager = self.pager
         if pager is None:
             self.mode = Mode.NORMAL
@@ -1325,8 +1429,12 @@ class Board:
             if ticket is None:
                 self.message = "That ticket is gone"
                 return None
-            if key == "x":  # the details of a deleted ticket would be left behind
-                self.pagers.pop()
+            if key == "d":
+                if self.pending != "d":
+                    self.pending = "d"  # dd deletes
+                    return None
+                self.pending, key = "", "dd"
+                self.pagers.pop()  # the details of a deleted ticket would be left behind
                 self._back()
             return self._ticket_action(ticket, key)
         elif key in ("R", "p") and pager.job:

@@ -48,7 +48,8 @@ def make(width: int, height: int, mode: Mode = Mode.NORMAL) -> Board:
     if mode is Mode.CONFIRM:
         board.mode = Mode.NORMAL
         board.select(2)
-        board.handle_key("x")
+        board.handle_key("d")
+        board.handle_key("d")
     return board
 
 

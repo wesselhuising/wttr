@@ -172,19 +172,19 @@ def test_text_input_ignores_named_keys(board: Board) -> None:
     assert board.input == "a"
 
 
-def test_x_asks_before_delete(board: Board) -> None:
-    press(board, "x")
+def test_dd_asks_before_delete(board: Board) -> None:
+    press(board, "d", "d")
     assert board.mode is Mode.CONFIRM and board.confirm is not None
     assert board.confirm.effect == Delete(1)
     assert board.handle_key("y") == Delete(1)
     assert board.mode is Mode.NORMAL
-    press(board, "x")
+    press(board, "d", "d")
     assert board.handle_key("Y") == Delete(1)
 
 
 @pytest.mark.parametrize("key", ["n", "N", "esc", "enter", "x", "q"])
 def test_anything_but_y_keeps_the_ticket(board: Board, key: str) -> None:
-    press(board, "x")
+    press(board, "d", "d")
     assert board.handle_key(key) is None
     assert board.message == "Not deleted"
     assert board.mode is Mode.NORMAL
@@ -533,16 +533,17 @@ def test_moving_into_todo_queues_the_ticket_for_claude(board: Board) -> None:
     assert board.handle_key("H") == Move(3, "todo")  # being worked on: a plain move
 
 
-def test_d_closes_and_x_deletes_also_from_the_details(board: Board) -> None:
-    assert press(board, "d") == [Move(1, "done")]
-    assert press(board, "x") == [None] and board.mode is Mode.CONFIRM
+def test_x_closes_and_dd_deletes_also_from_the_details(board: Board) -> None:
+    assert press(board, "x") == [Move(1, "done")]
+    assert press(board, "d", "d") == [None, None] and board.mode is Mode.CONFIRM
     assert press(board, "y") == [Delete(1)]
+    assert press(board, "d", "j") == [None, None] and board.mode is Mode.NORMAL  # d then j: no
     board.open_pager("#1", [], task_id=1)
-    assert press(board, "d") == [Move(1, "done")]
-    press(board, "x")
+    assert press(board, "x") == [Move(1, "done")]
+    press(board, "d", "d")
     assert board.mode is Mode.CONFIRM and not board.pagers
     board.set_tasks([task(9, "old", "done")])
-    assert press(board, "y", "l", "l", "l", "d") == [Delete(1), None, None, None, None]
+    assert press(board, "y", "l", "l", "l", "x") == [Delete(1), None, None, None, None]
     assert board.message == "#9 is already done"
 
 
@@ -608,7 +609,7 @@ def test_by_default_nothing_asks_first() -> None:
     b.set_tasks([task(1, "a", project="shop")])
     b.set_jobs(JobsResult((Job("shop-tickets", "0 0 31 2 *"),
                            Job("alpha", last_state="running", last_run_id="r_a"))))  # fmt: skip
-    assert press(b, "x") == [Delete(1)] and b.mode is Mode.NORMAL
+    assert press(b, "d", "d") == [None, Delete(1)] and b.mode is Mode.NORMAL
     assert press(b, "S") == [StartTicket(1, "shop-tickets")]
     b.focus = "schedules"
     assert press(b, "R") == [RunJob("alpha")]
@@ -759,3 +760,34 @@ def test_y_on_a_ticket_says_yes(board: Board) -> None:
     board.set_tasks([task(1, "Add a security schedule", project="shop")])
     board.open_pager("#1", [], task_id=1)
     assert press(board, "y") == [AddComment(1, "Yes.")]
+
+
+def test_select_tickets_like_vim(board: Board) -> None:
+    from wttr.board import Batch
+
+    board.confirm_actions = False
+    press(board, "J", "J")  # shift-j selects from here down
+    assert [t.id for t in board.chosen] == [1, 2, 3]
+    press(board, "k")  # j / k move the end of the selection
+    assert [t.id for t in board.chosen] == [1, 2]
+    assert press(board, "x") == [Batch((Move(1, "done"), Move(2, "done")))]
+    assert board.anchor is None  # done: the selection is gone
+    press(board, "V", "j")
+    assert press(board, "esc") == [None] and board.anchor is None
+    press(board, "g", "j", "V", "j")  # from the second ticket to the third
+    assert press(board, "d", "d") == [None, Batch((Delete(2), Delete(3)))]
+    press(board, "g", "V", "j")
+    assert press(board, "L") == [Batch((Move(1, "todo"), Move(2, "todo")))]
+    press(board, "V", "c")
+    assert board.message.startswith("That acts on one ticket")
+    press(board, "l")  # another column: the selection stays behind
+    assert board.anchor is None
+
+
+def test_a_selection_asks_once_before_deleting(board: Board) -> None:
+    from wttr.board import Batch
+
+    press(board, "J", "J", "d", "d")
+    assert board.mode is Mode.CONFIRM and board.confirm is not None
+    assert board.confirm.question == "Delete these 3 tickets?"
+    assert press(board, "y") == [Batch((Delete(1), Delete(2), Delete(3)))]
